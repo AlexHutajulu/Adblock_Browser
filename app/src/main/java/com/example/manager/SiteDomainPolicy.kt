@@ -2,26 +2,16 @@ package com.example.manager
 
 import java.util.Locale
 
-/**
- * Penentuan batas situs (registrable domain / eTLD+1) untuk klasifikasi
- * first-party vs third-party di seluruh mesin adblock.
- *
- * Menggunakan tabel ccSLD 2-level dan host bersama (multi-tenant) yang umum.
- */
+/** Resolves registrable domains (eTLD+1) for first-party vs third-party checks using common 2-label ccSLDs and shared hosting parents. */
 object SiteDomainPolicy {
 
-    // Akhiran dua-label negara yang pendaftarannya berada pada label ke-3
-    // (contoh: bca.co.id -> eTLD+1 = bca.co.id).
     private val TWO_LABEL_PUBLIC_SUFFIXES: Set<String> = setOf(
-        // Indonesia
         "co.id", "ac.id", "go.id", "or.id", "sch.id", "web.id", "my.id", "biz.id", "desa.id",
-        // UK & Commonwealth
         "co.uk", "org.uk", "ac.uk", "gov.uk",
         "com.au", "net.au", "org.au", "edu.au", "gov.au",
         "co.nz", "org.nz", "govt.nz",
         "co.za", "org.za", "gov.za",
         "co.in", "net.in", "org.in", "ac.in", "gov.in",
-        // Asia Timur & Tenggara
         "com.sg", "edu.sg", "gov.sg", "org.sg", "net.sg",
         "com.my", "edu.my", "gov.my", "org.my", "net.my",
         "com.ph", "org.ph", "gov.ph", "edu.ph",
@@ -32,7 +22,6 @@ object SiteDomainPolicy {
         "com.tw", "org.tw", "edu.tw", "gov.tw",
         "com.hk", "org.hk", "edu.hk", "gov.hk",
         "com.cn", "net.cn", "org.cn", "edu.cn", "gov.cn",
-        // Amerika Latin & Timur Tengah
         "com.br", "net.br", "org.br", "gov.br", "edu.br",
         "com.mx", "org.mx", "gob.mx", "edu.mx",
         "com.ar", "org.ar", "gob.ar",
@@ -41,8 +30,7 @@ object SiteDomainPolicy {
         "com.sa", "com.eg", "co.AE".lowercase(Locale.US)
     )
 
-    // Domain hosting bersama di mana setiap subdomain adalah tenant terpisah.
-    // a.github.io dan b.github.io BUKAN satu pihak (harus dianggap third-party).
+    // Subdomains under shared hosting parents (e.g. a.github.io vs b.github.io) are treated as third-party.
     private val MULTI_TENANT_PARENTS: Set<String> = setOf(
         "github.io",
         "gitlab.io",
@@ -77,10 +65,6 @@ object SiteDomainPolicy {
         return h
     }
 
-    /**
-     * Mengembalikan registrable domain (eTLD+1) untuk [rawHost], atau host itu
-     * sendiri bila berupa IP / localhost / domain 1-2 label.
-     */
     fun registrableDomain(rawHost: String?): String {
         val host = normalizeHost(rawHost)
         if (host.isEmpty()) return ""
@@ -125,7 +109,7 @@ object SiteDomainPolicy {
     }
 
     private fun isIpLiteral(host: String): Boolean {
-        if (host.contains(':')) return true // IPv6
+        if (host.contains(':')) return true
         var dots = 0
         for (ch in host) {
             when {

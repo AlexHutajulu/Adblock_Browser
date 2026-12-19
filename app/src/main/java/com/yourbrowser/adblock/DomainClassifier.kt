@@ -18,10 +18,10 @@ object DomainClassifier {
         val parts = cleanHost.split(".")
         if (parts.size <= 1) return cleanHost
 
-        // Cek platform domain (contoh: user.github.io -> anggap github.io sebagai base TAPI user.github.io adalah unik)
+        // Multi-tenant hosting subdomains (e.g. user.github.io) are treated as distinct sites.
         for (platform in platformDomains) {
             if (cleanHost.endsWith(".$platform") || cleanHost == platform) {
-                return cleanHost // Perlakukan subdomain platform sebagai domain mandiri
+                return cleanHost
             }
         }
 

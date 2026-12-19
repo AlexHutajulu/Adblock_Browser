@@ -36,12 +36,7 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
-/**
- * Lightweight bridge between the active HTML5 media WebView and [TabPersistenceService]
- * so Xiaomi HyperOS HyperIsland, Samsung One UI Live Media Capsule, and Android MediaStyle
- * notifications can control Play/Pause/Seek in real time and display real video/music thumbnails
- * while the app runs in the background or switches across multiple tabs.
- */
+/** Bridges the active HTML5 media WebView with [TabPersistenceService] for MediaStyle, HyperIsland, and One UI media controls. */
 object BackgroundMediaController {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     // Bounded pool: artwork requests are triggered by untrusted page JS.
@@ -95,8 +90,7 @@ object BackgroundMediaController {
         onLoaded: (Bitmap) -> Unit
     ) {
         val trimmed = artworkUrl.trim()
-        // SECURITY FIX (audit H1): artworkUrl comes from untrusted page JS.
-        // Only allow HTTPS, bounded length, and never local/private hosts.
+        // Reject untrusted page-supplied artwork URLs that are non-HTTPS or point to local/private hosts.
         if (!isAcceptableArtworkUrl(trimmed)) return
         getCachedArtwork(trimmed)?.let {
             onLoaded(it)
@@ -140,23 +134,33 @@ object BackgroundMediaController {
         return AppDownloadManager.isSafeDownloadUrl(url, resolveDns = false)
     }
 
-    private val safeArtworkClient: okhttp3.OkHttpClient by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .dns(FilterListManager.SAFE_PUBLIC_DNS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+    private val balancedArtworkClient: okhttp3.OkHttpClient by lazy {
+        com.example.crypto.QuantumTlsHardening.applyHardenedTls(
+            okhttp3.OkHttpClient.Builder()
+                .dns(FilterListManager.SAFE_PUBLIC_DNS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS),
+            forceStrictTls13 = false
+        ).build()
+    }
+
+    private val strictTls13ArtworkClient: okhttp3.OkHttpClient by lazy {
+        balancedArtworkClient.newBuilder()
+            .connectionSpecs(listOf(com.example.crypto.QuantumTlsHardening.STRICT_POST_QUANTUM_TLS13_SPEC))
             .build()
     }
 
-    /**
-     * Downloads artwork with SSRF & TOCTOU DNS Rebinding protection:
-     * socket connections use [FilterListManager.SAFE_PUBLIC_DNS] so resolved IP
-     * addresses are validated at connection time, redirects are followed manually,
-     * and the body size is hard-capped.
-     */
+    private val safeArtworkClient: okhttp3.OkHttpClient
+        get() = if (com.example.crypto.QuantumTlsHardening.isStrictTls13Mode()) {
+            strictTls13ArtworkClient
+        } else {
+            balancedArtworkClient
+        }
+
+    /** Fetches artwork with [FilterListManager.SAFE_PUBLIC_DNS], manual redirect checks, and a hard byte cap. */
     private fun downloadArtworkBytes(initialUrl: String): ByteArray? {
         var currentUrl = initialUrl
         var redirects = 0
@@ -219,10 +223,7 @@ object BackgroundMediaController {
         return out.toByteArray()
     }
 
-    /**
-     * Two-pass decode: read bounds first, reject absurd dimensions
-     * (decompression bombs), then subsample to roughly [targetSize].
-     */
+    /** Reads image bounds first to reject decompression bombs before subsampling to [targetSize]. */
     internal fun decodeBoundedArtwork(bytes: ByteArray, targetSize: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -282,6 +283,37 @@ object BackgroundMediaController {
     @Volatile
     private var lastSyncTimeMs: Long = 0L
 
+    @Volatile
+    var isPrivateSession: Boolean = false
+        private set
+
+    fun clearSession(
+        context: Context,
+        onlyIfPrivate: Boolean = false,
+        matchingWebView: WebView? = null
+    ) {
+        val activeWv = activeMediaWebViewRef?.get()
+        if (onlyIfPrivate && !isPrivateSession) return
+        if (matchingWebView != null && activeWv != null && activeWv !== matchingWebView) return
+        isPlaying = false
+        isPrivateSession = false
+        currentTitle = "AlexBrowser Media"
+        currentArtist = "AlexBrowser"
+        currentArtworkUrl = ""
+        positionMs = 0L
+        durationMs = 0L
+        lastSyncedPositionMs = 0L
+        lastSyncTimeMs = 0L
+        activeMediaWebViewRef = null
+        try {
+            val stopIntent = Intent(context, TabPersistenceService::class.java).apply {
+                action = TabPersistenceService.ACTION_STOP_MEDIA
+            }
+            context.startService(stopIntent)
+        } catch (_: Exception) {
+        }
+    }
+
     fun updateMediaMetadata(
         context: Context,
         webView: WebView?,
@@ -290,11 +322,11 @@ object BackgroundMediaController {
         artist: String,
         positionSec: Double = 0.0,
         durationSec: Double = 0.0,
-        artworkUrl: String = ""
+        artworkUrl: String = "",
+        isPrivate: Boolean = false
     ) {
         val existingActiveWv = activeMediaWebViewRef?.get()
-        // Multi-Tab Protection: If Tab 1 is currently playing audio/video and the user switches to Tab 2
-        // (which is NOT playing), never let Tab 2's idle/paused state overwrite Tab 1's active MediaSession!
+        // Ignore idle/paused updates from another tab so switching tabs never overwrites an active MediaSession.
         if (!playing && this.isPlaying && webView != null && existingActiveWv != null && webView !== existingActiveWv) {
             return
         }
@@ -303,13 +335,15 @@ object BackgroundMediaController {
             activeMediaWebViewRef = WeakReference(webView)
         }
 
-        val cleanTitle = title.trim().ifBlank { "AlexBrowser Media" }
-        val cleanArtist = artist.trim().ifBlank { "AlexBrowser" }
-        val resolvedArtworkUrl = resolveBestArtworkUrl(artworkUrl, webView?.url, cleanArtist)
+        val cleanTitle = if (isPrivate) "Private media" else title.trim().ifBlank { "AlexBrowser Media" }
+        val cleanArtist = if (isPrivate) "AlexBrowser" else artist.trim().ifBlank { "AlexBrowser" }
+        val resolvedArtworkUrl = if (isPrivate) "" else resolveBestArtworkUrl(artworkUrl, webView?.url, cleanArtist)
         val posMs = (positionSec.coerceAtLeast(0.0) * 1000.0).toLong()
         val durMs = (durationSec.coerceAtLeast(0.0) * 1000.0).toLong()
 
-        val finalArtworkUrl = if (resolvedArtworkUrl.isNotBlank()) {
+        val finalArtworkUrl = if (isPrivate) {
+            ""
+        } else if (resolvedArtworkUrl.isNotBlank()) {
             resolvedArtworkUrl
         } else if (this.currentTitle == cleanTitle && this.currentArtworkUrl.isNotBlank()) {
             this.currentArtworkUrl
@@ -327,12 +361,14 @@ object BackgroundMediaController {
         val durationChanged = durMs > 0L && kotlin.math.abs(durMs - this.durationMs) > 2000L
 
         val stateChanged = (this.isPlaying != playing) ||
+            (this.isPrivateSession != isPrivate) ||
             (this.currentTitle != cleanTitle) ||
             (this.currentArtist != cleanArtist) ||
             (this.currentArtworkUrl != finalArtworkUrl) ||
             durationChanged
 
         this.isPlaying = playing
+        this.isPrivateSession = isPrivate
         this.currentTitle = cleanTitle
         this.currentArtist = cleanArtist
         this.currentArtworkUrl = finalArtworkUrl
@@ -349,7 +385,8 @@ object BackgroundMediaController {
                 artist = cleanArtist,
                 positionMs = posMs,
                 durationMs = durMs,
-                artworkUrl = finalArtworkUrl
+                artworkUrl = finalArtworkUrl,
+                isPrivate = isPrivate
             )
         }
     }
@@ -357,8 +394,6 @@ object BackgroundMediaController {
     private fun resolveBestArtworkUrl(rawArtworkUrl: String, pageUrl: String?, artistHost: String): String {
         val cleanArt = rawArtworkUrl.trim()
         if (cleanArt.startsWith("https://", ignoreCase = true) || cleanArt.startsWith("http://", ignoreCase = true)) {
-            // SECURITY FIX (audit H1): drop page-supplied URLs pointing to
-            // local/private hosts or non-HTTPS so they are never fetched/stored.
             if (isAcceptableArtworkUrl(cleanArt)) return cleanArt
         }
         val candidatePage = pageUrl?.trim().orEmpty()
@@ -515,6 +550,7 @@ class TabPersistenceService : Service() {
         private const val EXTRA_POSITION_MS = "extra_position_ms"
         private const val EXTRA_DURATION_MS = "extra_duration_ms"
         private const val EXTRA_ARTWORK_URL = "extra_artwork_url"
+        private const val EXTRA_IS_PRIVATE = "extra_is_private"
 
         fun syncMediaSession(
             context: Context,
@@ -523,17 +559,19 @@ class TabPersistenceService : Service() {
             artist: String,
             positionMs: Long = 0L,
             durationMs: Long = 0L,
-            artworkUrl: String = BackgroundMediaController.currentArtworkUrl
+            artworkUrl: String = BackgroundMediaController.currentArtworkUrl,
+            isPrivate: Boolean = BackgroundMediaController.isPrivateSession
         ) {
             try {
                 val intent = Intent(context, TabPersistenceService::class.java).apply {
                     action = ACTION_SYNC_MEDIA
                     putExtra(EXTRA_IS_PLAYING, isPlaying)
-                    putExtra(EXTRA_TITLE, title)
-                    putExtra(EXTRA_ARTIST, artist)
+                    putExtra(EXTRA_TITLE, if (isPrivate) "Private media" else title)
+                    putExtra(EXTRA_ARTIST, if (isPrivate) "AlexBrowser" else artist)
                     putExtra(EXTRA_POSITION_MS, positionMs)
                     putExtra(EXTRA_DURATION_MS, durationMs)
-                    putExtra(EXTRA_ARTWORK_URL, artworkUrl)
+                    putExtra(EXTRA_ARTWORK_URL, if (isPrivate) "" else artworkUrl)
+                    putExtra(EXTRA_IS_PRIVATE, isPrivate)
                 }
                 context.startService(intent)
             } catch (e: Exception) {
@@ -583,22 +621,29 @@ class TabPersistenceService : Service() {
             ACTION_STOP_MEDIA -> {
                 BackgroundMediaController.pause(applicationContext)
                 cancelMediaNotification()
+                mediaSession?.setMetadata(null)
                 mediaSession?.isActive = false
+                lastNotifiedTitle = ""
+                lastNotifiedArtist = ""
+                lastNotifiedArtworkUrl = ""
+                lastNotifiedArtworkBitmap = null
             }
             ACTION_SYNC_MEDIA -> {
                 val playing = intent.getBooleanExtra(EXTRA_IS_PLAYING, BackgroundMediaController.isPlaying)
-                val title = intent.getStringExtra(EXTRA_TITLE) ?: BackgroundMediaController.currentTitle
-                val artist = intent.getStringExtra(EXTRA_ARTIST) ?: BackgroundMediaController.currentArtist
+                val isPrivate = intent.getBooleanExtra(EXTRA_IS_PRIVATE, BackgroundMediaController.isPrivateSession)
+                val title = if (isPrivate) "Private media" else (intent.getStringExtra(EXTRA_TITLE) ?: BackgroundMediaController.currentTitle)
+                val artist = if (isPrivate) "AlexBrowser" else (intent.getStringExtra(EXTRA_ARTIST) ?: BackgroundMediaController.currentArtist)
                 val posMs = intent.getLongExtra(EXTRA_POSITION_MS, BackgroundMediaController.positionMs)
                 val durMs = intent.getLongExtra(EXTRA_DURATION_MS, BackgroundMediaController.durationMs)
-                val artworkUrl = intent.getStringExtra(EXTRA_ARTWORK_URL) ?: BackgroundMediaController.currentArtworkUrl
+                val artworkUrl = if (isPrivate) "" else (intent.getStringExtra(EXTRA_ARTWORK_URL) ?: BackgroundMediaController.currentArtworkUrl)
                 updateMediaSessionAndNotification(
                     isPlaying = playing,
                     title = title,
                     artist = artist,
                     positionMs = posMs,
                     durationMs = durMs,
-                    artworkUrl = artworkUrl
+                    artworkUrl = artworkUrl,
+                    isPrivate = isPrivate
                 )
             }
             else -> {
@@ -678,53 +723,60 @@ class TabPersistenceService : Service() {
         artist: String,
         positionMs: Long,
         durationMs: Long,
-        artworkUrl: String = ""
+        artworkUrl: String = "",
+        isPrivate: Boolean = BackgroundMediaController.isPrivateSession
     ) {
         initMediaSession()
         val session = mediaSession ?: return
 
         try {
             session.isActive = true
-            val resolvedArtwork = resolveMediaArtwork(artist, artworkUrl)
-            if (artworkUrl.isNotBlank() && BackgroundMediaController.getCachedArtwork(artworkUrl) == null) {
-                BackgroundMediaController.fetchArtworkAsync(applicationContext, artworkUrl) {
-                    updateMediaSessionAndNotification(
-                        isPlaying = BackgroundMediaController.isPlaying,
-                        title = BackgroundMediaController.currentTitle,
-                        artist = BackgroundMediaController.currentArtist,
-                        positionMs = BackgroundMediaController.positionMs,
-                        durationMs = BackgroundMediaController.durationMs,
-                        artworkUrl = BackgroundMediaController.currentArtworkUrl
-                    )
+            val effectiveTitle = if (isPrivate) "Private media" else title
+            val effectiveArtist = if (isPrivate) "AlexBrowser" else artist
+            val effectiveArtworkUrl = if (isPrivate) "" else artworkUrl
+            val resolvedArtwork = if (isPrivate) getOrCreateMediaDiscArtwork() else resolveMediaArtwork(effectiveArtist, effectiveArtworkUrl)
+            if (!isPrivate && effectiveArtworkUrl.isNotBlank() && BackgroundMediaController.getCachedArtwork(effectiveArtworkUrl) == null) {
+                BackgroundMediaController.fetchArtworkAsync(applicationContext, effectiveArtworkUrl) {
+                    if (!BackgroundMediaController.isPrivateSession) {
+                        updateMediaSessionAndNotification(
+                            isPlaying = BackgroundMediaController.isPlaying,
+                            title = BackgroundMediaController.currentTitle,
+                            artist = BackgroundMediaController.currentArtist,
+                            positionMs = BackgroundMediaController.positionMs,
+                            durationMs = BackgroundMediaController.durationMs,
+                            artworkUrl = BackgroundMediaController.currentArtworkUrl,
+                            isPrivate = false
+                        )
+                    }
                 }
             }
 
-            val metadataChanged = (lastNotifiedTitle != title) ||
-                (lastNotifiedArtist != artist) ||
-                (lastNotifiedArtworkUrl != artworkUrl) ||
+            val metadataChanged = (lastNotifiedTitle != effectiveTitle) ||
+                (lastNotifiedArtist != effectiveArtist) ||
+                (lastNotifiedArtworkUrl != effectiveArtworkUrl) ||
                 (lastNotifiedArtworkBitmap !== resolvedArtwork) ||
                 (lastNotifiedDurationMs != durationMs)
 
             if (metadataChanged) {
                 val metadataBuilder = MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-                    .putString(MediaMetadata.METADATA_KEY_ALBUM, artist)
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, effectiveTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, effectiveArtist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, effectiveArtist)
                     .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, resolvedArtwork)
                     .putBitmap(MediaMetadata.METADATA_KEY_ART, resolvedArtwork)
                     .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, resolvedArtwork)
                 if (durationMs > 0L) {
                     metadataBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
                 }
-                if (artworkUrl.isNotBlank()) {
-                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, artworkUrl)
-                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_ART_URI, artworkUrl)
-                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, artworkUrl)
+                if (!isPrivate && effectiveArtworkUrl.isNotBlank()) {
+                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, effectiveArtworkUrl)
+                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_ART_URI, effectiveArtworkUrl)
+                    metadataBuilder.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, effectiveArtworkUrl)
                 }
                 session.setMetadata(metadataBuilder.build())
-                lastNotifiedTitle = title
-                lastNotifiedArtist = artist
-                lastNotifiedArtworkUrl = artworkUrl
+                lastNotifiedTitle = effectiveTitle
+                lastNotifiedArtist = effectiveArtist
+                lastNotifiedArtworkUrl = effectiveArtworkUrl
                 lastNotifiedArtworkBitmap = resolvedArtwork
                 lastNotifiedDurationMs = durationMs
             }
@@ -752,9 +804,10 @@ class TabPersistenceService : Service() {
                 val notification = buildHyperIslandMediaNotification(
                     session = session,
                     isPlaying = isPlaying,
-                    title = title,
-                    artist = artist,
-                    artwork = resolvedArtwork
+                    title = effectiveTitle,
+                    artist = effectiveArtist,
+                    artwork = resolvedArtwork,
+                    isPrivate = isPrivate
                 )
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 nm?.notify(NOTIFICATION_ID, notification)
@@ -767,10 +820,8 @@ class TabPersistenceService : Service() {
     }
 
     private fun resolveMediaArtwork(artistHost: String, artworkUrl: String): Bitmap {
-        // 1. Primary: Real video/music thumbnail (YouTube thumbnail, Spotify album/artist photo, etc.)
         BackgroundMediaController.getCachedArtwork(artworkUrl)?.let { return it }
 
-        // 2. Secondary: Real site favicon from FaviconStore while high-res thumbnail downloads
         val favicon = try {
             FaviconStore.get(artistHost) ?: FaviconStore.get(FaviconStore.hostOf("https://$artistHost"))
         } catch (_: Exception) {
@@ -780,7 +831,6 @@ class TabPersistenceService : Service() {
             return createFaviconCoverCard(favicon)
         }
 
-        // 3. Fallback: Sleek Vinyl Media Disc artwork (never "A")
         return getOrCreateMediaDiscArtwork()
     }
 
@@ -811,7 +861,8 @@ class TabPersistenceService : Service() {
         isPlaying: Boolean,
         title: String,
         artist: String,
-        artwork: Bitmap
+        artwork: Bitmap,
+        isPrivate: Boolean = false
     ): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -901,13 +952,15 @@ class TabPersistenceService : Service() {
             .setSubText(artist)
             .setContentIntent(contentPendingIntent)
             .setDeleteIntent(stopPendingIntent)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(if (isPrivate) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setStyle(mediaStyle)
-            .addExtras(hyperOsExtras)
+            .apply {
+                if (!isPrivate) addExtras(hyperOsExtras)
+            }
             .addAction(rewindAction)
             .addAction(playPauseAction)
             .addAction(forwardAction)
@@ -966,7 +1019,6 @@ class TabPersistenceService : Service() {
         }
         canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 36f, 36f, bgPaint)
 
-        // Outer vinyl disc
         val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF334155.toInt()
             style = Paint.Style.FILL
@@ -981,7 +1033,6 @@ class TabPersistenceService : Service() {
         canvas.drawCircle(center, center, 68f, groovePaint)
         canvas.drawCircle(center, center, 50f, groovePaint)
 
-        // Center play triangle
         val playBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF38BDF8.toInt()
             style = Paint.Style.FILL
@@ -1013,6 +1064,13 @@ class TabPersistenceService : Service() {
             mediaSession?.release()
             mediaSession = null
 
+            // Always purge disk-backed incognito WebView profile on task removal regardless of clearCookiesOnExit.
+            try {
+                SecurityGuardEngine.purgeIncognitoWebViewProfile()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to purge incognito WebView profile on task removal: ${e.message}")
+            }
+
             val settings = SettingsManager(applicationContext)
             if (settings.clearCookiesOnExit) {
                 settings.clearPersistedTabs()
@@ -1021,7 +1079,6 @@ class TabPersistenceService : Service() {
                     val cookieManager = android.webkit.CookieManager.getInstance()
                     cookieManager.removeAllCookies(null)
                     cookieManager.flush()
-                    SecurityGuardEngine.purgeIncognitoWebViewProfile()
                     Log.d(TAG, "Cleared cookies, web storage, and persisted tabs on exit as configured")
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to clear cookies on exit: ${e.message}")

@@ -75,6 +75,7 @@ android {
         "META-INF/NOTICE*",
         "META-INF/AL2.0",
         "META-INF/LGPL2.1",
+        "META-INF/versions/*/OSGI-INF/MANIFEST.MF",
         "DebugProbesKt.bin"
       )
     }
@@ -129,9 +130,10 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   
-  // Security: Encrypted SharedPreferences & Database Encryption
+  // Security: Encrypted SharedPreferences, Database Encryption & Post-Quantum Cryptography (NIST FIPS 203/204)
   implementation(libs.androidx.security.crypto)
   implementation(libs.sqlcipher.android)
+  implementation(libs.bouncycastle.bcprov)
   
   // Dependency Injection: REMOVED (audit 2026-10-26). Hilt was declared here
   // but never used in code (no @HiltAndroidApp / @AndroidEntryPoint) and its

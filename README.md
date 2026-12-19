@@ -34,9 +34,14 @@ View your app in AI Studio: https://ai.studio/apps/acafb031-d55e-4c63-b286-1ad6d
 ### 2. WebRTC & Anti-Fingerprinting Timing
 - **JavaScript API Wrapping (`onPageStarted`):** WebRTC IP leak protection and Anti-Fingerprinting (hardware concurrency, device memory, platform normalization, and strict canvas/audio noise) operate by wrapping browser JavaScript APIs during `WebViewClient.onPageStarted`. Domain bypasses for real-time video conferencing (`google.com`, `discord.com`, `zoom.us`) enforce strict dot-separated domain boundary validation.
 
-### 3. Database Encryption & Non-Destructive Recovery
-- **SQLCipher Encryption:** Local browsing history, bookmarks, and download metadata are stored in an encrypted SQLCipher database (`browser_database_encrypted`) using a 256-bit passphrase protected by `EncryptedSharedPreferences` (Android Keystore).
-- **Zero Silent Data Wipe:** If the encrypted database already exists on disk, the browser never silently generates a new random passphrase or deletes user database files upon Keystore failure. Instead, it preserves existing database files and surfaces the actual encryption status in **Settings → Privacy & Security**.
+### 3. Post-Quantum Cryptography, Database Encryption & Non-Destructive Recovery
+- **NIST FIPS 203/204 & CNSA 2.0 Hybrid Cryptography (`com.example.crypto`):**
+  - **Hybrid Key Encapsulation (`ML-KEM-1024 + X25519`):** Protects local secret envelopes and database passphrases against both classical and future quantum (Shor's algorithm / Harvest-Now-Decrypt-Later) attacks via domain-separated `HKDF-SHA3-512` key combining.
+  - **Hybrid Digital Signatures (`ML-DSA-87 + Ed25519`):** Authenticates wrapped key envelopes, persisted browser extensions, custom JS toolbar scripts, and exported security audit logs. Tampered third-party scripts/extensions are automatically quarantined on load.
+  - **Cascade AEAD (`AES-256-GCM` + `XChaCha20-Poly1305`) & `SHA3-512` / `Argon2id`:** Enforces >= 256-bit symmetric keys and 512-bit hashes to preserve >= 128–256-bit post-quantum margins against Grover's algorithm, with explicit key zeroization.
+  - **Quantum-Ready Transport Hardening (`QuantumTlsHardening`):** Internal OkHttp clients (AdGuard DoH, downloads, extension/filter fetches) enforce TLS 1.3 and 256-bit forward-secret AEAD suites, while Settings inspects and reports live Android System WebView Chromium PQ TLS (`X25519MLKEM768` / `X25519Kyber768`) capability.
+- **SQLCipher Encryption:** Local browsing history, bookmarks, and download metadata are stored in an encrypted SQLCipher database (`alex_browser_database_encrypted`) whose 256-bit passphrase is wrapped inside a Hybrid `ML-KEM-1024 + X25519` / `ML-DSA-87 + Ed25519` envelope stored in StrongBox/TEE-backed `EncryptedSharedPreferences`.
+- **Zero Silent Data Wipe:** If the encrypted database already exists on disk, the browser never silently generates a new random passphrase or deletes user database files upon Keystore failure. Instead, it preserves existing database files and surfaces the actual encryption status in **Settings → General → Post-Quantum Cryptography**.
 
 ### 4. External Network Connections
 Alex Browser does not include background analytics or telemetry SDKs. Outbound network connections are restricted to:

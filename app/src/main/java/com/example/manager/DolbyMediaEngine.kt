@@ -232,11 +232,11 @@ data class DolbyDeviceCapabilities(
     val canEnableDolbyVision: Boolean
         get() = assessment.canEnableDolbyVision
 
-    /** True HANYA jika jalur Dolby Atmos native benar-benar terverifikasi dan dapat dikendalikan */
+    /** True only when a native Dolby Atmos processing, playback, and OEM control path is verified. */
     val isNativeAtmosSupported: Boolean
         get() = assessment.canEnableAtmos
 
-    /** True HANYA jika decoder, layar, jalur playback, dan kontrol Dolby Vision native terverifikasi */
+    /** True only when a native Dolby Vision decoder, display, playback, and control path is verified. */
     val isNativeVisionSupported: Boolean
         get() = assessment.canEnableDolbyVision
 
@@ -339,12 +339,7 @@ object DolbyMediaEngine {
 
     private val webViewStateCache = WeakHashMap<WebView, String>()
 
-    /**
-     * Mendeteksi kemampuan hardware perangkat secara nyata melalui MediaCodecList,
-     * AudioEffect DSP descriptors, Android Spatializer, dan Display HDR Capabilities.
-     * Tidak pernah menyamakan codec tunggal, Spatializer generik, atau HDR10/WCG
-     * dengan dukungan Dolby Atmos / Dolby Vision native yang terverifikasi.
-     */
+    /** Probes codecs, AudioEffect descriptors, Spatializer, and display HDR without equating generic APIs to native Dolby support. */
     fun detectDeviceCapabilities(context: Context, forceRefresh: Boolean = false): DolbyDeviceCapabilities {
         testCapabilityProvider?.let { provider ->
             val provided = provider.detect(context, forceRefresh)
@@ -365,7 +360,6 @@ object DolbyMediaEngine {
         var hasHdr10Codec = false
         var detectionError: String? = null
 
-        // 1. Periksa MediaCodecList untuk dekoder Dolby Atmos & Dolby Vision / HDR10
         try {
             val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
             for (info in codecList.codecInfos) {
@@ -430,7 +424,6 @@ object DolbyMediaEngine {
             detectionError = "Gagal memeriksa MediaCodecList: ${e.javaClass.simpleName}"
         }
 
-        // 2. Periksa deskriptor AudioEffect sistem secara ketat
         var hasDolbyDspDescriptor = false
         var hasDynamicsProcDescriptor = false
         try {
@@ -461,7 +454,7 @@ object DolbyMediaEngine {
             Log.w(TAG, "AudioEffect query warning: ${e.message}")
         }
 
-        // 3. Periksa Android 12L/13+ Spatializer API (Fitur generik Android, bukan bukti Dolby Atmos)
+        // Generic Android Spatializer does not prove native Dolby Atmos support.
         var hasSpatializer = false
         var isSpatializerAvailable = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
@@ -488,7 +481,6 @@ object DolbyMediaEngine {
             audioCaps.add("Tidak ada dekoder atau modul Dolby Atmos yang terdeteksi")
         }
 
-        // 4. Periksa kemampuan layar fisik (Display HDR Capabilities & Wide Color Gamut)
         var hasDolbyVisionDisplayFlag = false
         var hasHdr10OrHlgDisplayFlag = false
         var hasWideColorGamutFlag = false
@@ -588,11 +580,7 @@ object DolbyMediaEngine {
         return result
     }
 
-    /**
-     * Mengaktifkan atau mematikan pemrosesan audio DSP Android pada background thread
-     * dengan kombinasi Hardware DynamicsProcessing 5-Band (PreEq + PostEq + Limiter)
-     * serta 3D Virtualizer & BassBoost tanpa menyentuh HAL routing yang memicu bunyi "brtt".
-     */
+    /** Applies Android DynamicsProcessing, Virtualizer, and BassBoost on a background thread without changing HAL routing. */
     fun applyNativeDolbyAtmosState(
         context: Context,
         enabled: Boolean,
@@ -715,7 +703,6 @@ object DolbyMediaEngine {
                             } catch (_: Throwable) {}
                         }
 
-                        // Aktifkan juga Hardware 3D Virtualizer & BassBoost pada session 0 untuk efek panggung 3D nyata
                         try {
                             if (virtualizer == null) virtualizer = Virtualizer(0, 0)
                             val virtStrength = when (profile) {
@@ -793,13 +780,7 @@ object DolbyMediaEngine {
             (brand.startsWith("generic") && device.startsWith("generic"))
     }
 
-    /**
-     * Mengaktifkan atau mematikan mode warna HDR pada Window Activity dengan aman.
-     * Pada Streaming Emulator (Preview) / VirtualDisplay encoder, mengubah window.colorMode
-     * ke WIDE_COLOR_GAMUT (RGBA_FP16) menyebabkan encoder stream menghasilkan layar hitam (blackscreen),
-     * sehingga window.colorMode dijaga tetap COLOR_MODE_DEFAULT dan Dolby Vision dirender
-     * melalui GPU SVG PQ Tone-Mapping & CSS Compositor.
-     */
+    /** Keeps window.colorMode at default because WIDE_COLOR_GAMUT causes black screens on VirtualDisplay/streaming encoders. */
     fun applyWindowDolbyVisionMode(activity: Activity?, enabled: Boolean) {
         if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         try {
@@ -810,9 +791,6 @@ object DolbyMediaEngine {
         } catch (_: Throwable) {}
     }
 
-    /**
-     * Menyuntikkan mesin Dolby Atmos & Dolby Vision pada WebView secara real-time.
-     */
     fun syncWebViewDolbyState(
         webView: WebView?,
         atmosEnabled: Boolean,
@@ -840,7 +818,7 @@ object DolbyMediaEngine {
         visionEnabled: Boolean,
         visionMode: DolbyVisionMode
     ): String {
-        // Pure GPU-composited CSS shader filters (no SVG url(#...) software readback that drops video frames when IME opens)
+        // Use GPU-composited CSS filters instead of SVG url(#...) readback that drops frames when the IME opens.
         val cssFilterValue = when (visionMode) {
             DolbyVisionMode.VIVID -> "contrast(1.15) saturate(1.30) brightness(1.04)"
             DolbyVisionMode.CINEMA -> "contrast(1.18) saturate(1.18) brightness(1.01)"
@@ -854,8 +832,7 @@ object DolbyMediaEngine {
             DolbyAtmosProfile.VOICE -> listOf(-1.5f, 1.5f, 6.2f, 4.8f, 2.2f)
         }
 
-        // On Android 9+ (API 28+), native hardware DynamicsProcessing + Virtualizer + BassBoost handles audio on session 0.
-        // Avoid hooking createMediaElementSource on YouTube MSE video when native hardware DSP is active so Chromium keeps hardware AudioTrack offload and never stutters when soft keyboard opens.
+        // On API 28+, skip createMediaElementSource hooking so Chromium keeps hardware AudioTrack offload without IME stutter.
         val hasNativeHardwareDsp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 
         return """

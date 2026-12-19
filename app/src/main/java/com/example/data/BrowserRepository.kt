@@ -25,7 +25,6 @@ class BrowserRepository(private val dbProvider: () -> AppDatabase) {
     }.flowOn(Dispatchers.IO)
 
     suspend fun addHistory(title: String, url: String) = withContext(Dispatchers.IO) {
-        // Disregard blank URLs
         if (url.isBlank() || url.startsWith("about:") || url.startsWith("data:")) return@withContext
         historyDao.insertHistory(HistoryItem(title = title, url = url))
     }

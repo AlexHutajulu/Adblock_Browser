@@ -1,20 +1,15 @@
 package com.example.ui.screens
 
 import android.widget.Toast
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -27,10 +22,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -73,7 +66,8 @@ fun HomeScreen(
     viewModel: BrowserViewModel,
     onNavigate: (String) -> Unit,
     onSearchSubmit: (String) -> Unit,
-    onFocusOmnibox: (() -> Unit)? = null
+    onFocusOmnibox: (() -> Unit)? = null,
+    onOpenShield: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var searchInput by remember { mutableStateOf("") }
@@ -111,40 +105,18 @@ fun HomeScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surfaceContainerLowest,
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            ),
+            .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
         val layoutProfile = WindowLayoutProfile(maxWidth, maxHeight)
         val currentDisplayMode by viewModel.displayMode.collectAsState()
         val isDesktopMode = currentDisplayMode == DisplayMode.DESKTOP
         val isWide = layoutProfile.isTabletOrWide
-        val isBentoTwoColumn = maxWidth >= 340.dp
+        val isNarrowHeader = maxWidth < 380.dp
+        val isCompactDock = maxWidth < 360.dp
+        val isTwoColumnStatus = maxWidth >= 520.dp
         val isCompactHeight = maxHeight < 500.dp
         val contentMaxWidth = if (isWide || isDesktopMode) 900.dp else maxWidth
-
-        var hasEntered by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { hasEntered = true }
-        val entranceAlpha by animateFloatAsState(
-            targetValue = if (hasEntered) 1f else 0f,
-            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            label = "home_entrance_alpha"
-        )
-        val entranceOffsetY by animateFloatAsState(
-            targetValue = if (hasEntered) 0f else 14f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "home_entrance_y"
-        )
 
         val extensionsList by viewModel.extensions.collectAsState()
         val enabledExtCount = remember(extensionsList) { extensionsList.count { it.isEnabled } }
@@ -156,81 +128,60 @@ fun HomeScreen(
             modifier = Modifier
                 .widthIn(max = contentMaxWidth)
                 .fillMaxSize()
-                .graphicsLayer {
-                    alpha = entranceAlpha
-                    translationY = entranceOffsetY
-                }
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    horizontal = if (isWide) 24.dp else if (maxWidth < 340.dp) 10.dp else 14.dp,
-                    vertical = if (isCompactHeight) 8.dp else 14.dp
+                    horizontal = layoutProfile.horizontalPadding,
+                    vertical = if (isCompactHeight) 10.dp else 16.dp
                 ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 1. Modern Top Workspace Bar: Brand Identity + Segmented Mobile/Desktop Switcher + Incognito
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left Brand Identity Pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f, fill = false)
+                    modifier = Modifier.weight(1f)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_alex_singularity),
                         contentDescription = "AlexBrowser Logo",
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .shadow(4.dp, RoundedCornerShape(10.dp))
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(AdBlockRadius.sm))
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
                             text = "AdBlock Browser",
                             style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp,
-                                letterSpacing = (-0.3).sp
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (adBlockEnabled) Color(0xFF10B981) else MaterialTheme.colorScheme.outline)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isDesktopMode) "Workspace Desktop" else "Workspace Mobile",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = if (isDesktopMode) "Mode Desktop" else "Mode Mobile",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
-                // Right Segmented Mode Switcher (Mobile | Desktop) + Incognito Orb
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(100.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(AdBlockRadius.md),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     ) {
                         Row(
@@ -241,11 +192,15 @@ fun HomeScreen(
                             val isMobileSelected = !isDesktopMode
                             Surface(
                                 onClick = { viewModel.setDisplayMode(DisplayMode.MOBILE) },
-                                shape = RoundedCornerShape(100.dp),
-                                color = if (isMobileSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                shape = RoundedCornerShape(AdBlockRadius.sm),
+                                color = if (isMobileSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(
+                                        horizontal = if (isNarrowHeader) 10.dp else 10.dp,
+                                        vertical = 8.dp
+                                    ),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -253,27 +208,30 @@ fun HomeScreen(
                                         imageVector = Icons.Outlined.PhoneAndroid,
                                         contentDescription = "Mode Mobile",
                                         tint = if (isMobileSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Text(
-                                        text = "Mobile",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.5.sp
-                                        ),
-                                        color = if (isMobileSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
+                                    if (!isNarrowHeader) {
+                                        Text(
+                                            text = "Mobile",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (isMobileSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
 
                             Surface(
                                 onClick = { viewModel.setDisplayMode(DisplayMode.DESKTOP) },
-                                shape = RoundedCornerShape(100.dp),
-                                color = if (isDesktopMode) MaterialTheme.colorScheme.primary else Color.Transparent
+                                shape = RoundedCornerShape(AdBlockRadius.sm),
+                                color = if (isDesktopMode) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(
+                                        horizontal = if (isNarrowHeader) 10.dp else 10.dp,
+                                        vertical = 8.dp
+                                    ),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -281,66 +239,63 @@ fun HomeScreen(
                                         imageVector = Icons.Outlined.DesktopWindows,
                                         contentDescription = "Mode Desktop",
                                         tint = if (isDesktopMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Text(
-                                        text = "Desktop",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.5.sp
-                                        ),
-                                        color = if (isDesktopMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
+                                    if (!isNarrowHeader) {
+                                        Text(
+                                            text = "Desktop",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (isDesktopMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Incognito Quick Launch Button
                     Surface(
                         onClick = { viewModel.addNewTab(isPrivate = true) },
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(AdBlockRadius.md),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Outlined.VisibilityOff,
                                 contentDescription = "Tab Samaran Baru",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(if (isCompactHeight) 10.dp else 16.dp))
+            Spacer(modifier = Modifier.height(if (isCompactHeight) 12.dp else 18.dp))
 
-            // 2. Unified Command & Search Omnibox with Integrated Search Engine Selector
             var showSearchEngineMenu by remember { mutableStateOf(false) }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
-                    .interactiveLiquidGlass(shape = RoundedCornerShape(22.dp), elevation = 6.dp),
-                shape = RoundedCornerShape(22.dp),
+                    .heightIn(min = 54.dp)
+                    .interactiveLiquidGlass(shape = RoundedCornerShape(AdBlockRadius.lg), elevation = 4.dp),
+                shape = RoundedCornerShape(AdBlockRadius.lg),
                 color = Color.Transparent
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Integrated Search Engine Selector Pill inside Left of Omnibox
                     Box {
                         Surface(
                             onClick = { showSearchEngineMenu = true },
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                            shape = RoundedCornerShape(AdBlockRadius.md),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.heightIn(min = 44.dp)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -350,23 +305,22 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = Icons.Default.Search,
                                     contentDescription = "Pilih Mesin Pencari",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Text(
-                                    text = selectedEngine.take(10),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.5.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1
-                                )
+                                if (!layoutProfile.isCompactWidth) {
+                                    Text(
+                                        text = selectedEngine.take(10),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
                                 Icon(
                                     imageVector = Icons.Default.ArrowDropDown,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -389,7 +343,7 @@ fun HomeScreen(
                                             if (engine.description.isNotBlank()) {
                                                 Text(
                                                     text = engine.description,
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                                    style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
@@ -419,38 +373,33 @@ fun HomeScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Box(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        TextField(
+                        if (searchInput.isEmpty()) {
+                            Text(
+                                text = if (isDesktopMode) "Ketik URL atau cari di $selectedEngine"
+                                else "Ketik alamat web atau cari",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
                             value = searchInput,
                             onValueChange = { searchInput = it },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = {
-                                Text(
-                                    text = if (isDesktopMode) "Ketik URL atau cari di $selectedEngine (Desktop)..."
-                                    else "Ketik alamat web atau cari...",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                disabledContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                disabledIndicatorColor = Color.Transparent,
-                                cursorColor = MaterialTheme.colorScheme.primary,
-                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
-                            ),
                             singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
@@ -465,7 +414,7 @@ fun HomeScreen(
                     if (searchInput.isNotEmpty()) {
                         IconButton(
                             onClick = { searchInput = "" },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Clear,
@@ -478,7 +427,7 @@ fun HomeScreen(
                             onClick = { onSearchSubmit(searchInput.trim()) },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -492,7 +441,7 @@ fun HomeScreen(
                     } else if (onFocusOmnibox != null) {
                         IconButton(
                             onClick = onFocusOmnibox,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
@@ -507,51 +456,41 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 3. Quick Workspace Dock (4 Non-Clipping Action Pills)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                BentoQuickActionPill(
-                    icon = Icons.Outlined.Bookmarks,
-                    label = "Bookmark",
-                    badgeText = if (bookmarks.isNotEmpty()) "${bookmarks.size}" else null,
-                    modifier = Modifier.weight(1f),
-                    onClick = { viewModel.setBookmarksVisible(true) }
-                )
-                BentoQuickActionPill(
-                    icon = Icons.Outlined.History,
-                    label = "Riwayat",
-                    badgeText = null,
-                    modifier = Modifier.weight(1f),
-                    onClick = { viewModel.setHistoryVisible(true) }
-                )
-                BentoQuickActionPill(
-                    icon = Icons.Outlined.FileDownload,
-                    label = "Unduhan",
-                    badgeText = null,
-                    modifier = Modifier.weight(1f),
-                    onClick = { viewModel.setDownloadsVisible(true) }
-                )
-                BentoQuickActionPill(
-                    icon = Icons.Outlined.Extension,
-                    label = "Ekstensi",
-                    badgeText = if (enabledExtCount > 0) "$enabledExtCount" else null,
-                    modifier = Modifier.weight(1f),
-                    onClick = { viewModel.setExtensionsHubVisible(true) }
-                )
+            val quickActions = listOf(
+                Triple(Icons.Outlined.Bookmarks, "Bookmark", if (bookmarks.isNotEmpty()) "${bookmarks.size}" else null) to { viewModel.setBookmarksVisible(true) },
+                Triple(Icons.Outlined.History, "Riwayat", null) to { viewModel.setHistoryVisible(true) },
+                Triple(Icons.Outlined.FileDownload, "Unduhan", null) to { viewModel.setDownloadsVisible(true) },
+                Triple(Icons.Outlined.Extension, "Ekstensi", if (enabledExtCount > 0) "$enabledExtCount" else null) to { viewModel.setExtensionsHubVisible(true) }
+            )
+            val dockColumns = if (isCompactDock) 2 else 4
+            quickActions.chunked(dockColumns).forEachIndexed { rowIdx, rowItems ->
+                if (rowIdx > 0) Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowItems.forEach { (meta, action) ->
+                        BentoQuickActionPill(
+                            icon = meta.first,
+                            label = meta.second,
+                            badgeText = meta.third,
+                            modifier = Modifier.weight(1f),
+                            onClick = action
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 4. Bento 2-Column Live Telemetry & Media Studio Cards (AdShield + Dolby Atmos/Vision)
             val adBlockModeLabel = when (adBlockMode) {
                 AdBlockMode.OFF -> "Nonaktif"
-                AdBlockMode.BALANCED -> "Balance+"
-                AdBlockMode.AGGRESSIVE -> "Agresif Ultra"
+                AdBlockMode.BALANCED -> "Seimbang+"
+                AdBlockMode.AGGRESSIVE -> "Agresif"
             }
+            val openShieldAction: () -> Unit = onOpenShield ?: { viewModel.setSettingsVisible(true) }
 
-            if (isBentoTwoColumn) {
+            if (isTwoColumnStatus) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -561,6 +500,7 @@ fun HomeScreen(
                         adBlockModeName = adBlockModeLabel,
                         trackerBlockEnabled = trackerBlockEnabled,
                         trackersBlockedCount = trackersBlockedCount,
+                        onClick = openShieldAction,
                         modifier = Modifier.weight(1f)
                     )
                     BentoDolbyStudioCard(
@@ -578,6 +518,7 @@ fun HomeScreen(
                     adBlockModeName = adBlockModeLabel,
                     trackerBlockEnabled = trackerBlockEnabled,
                     trackersBlockedCount = trackersBlockedCount,
+                    onClick = openShieldAction,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -593,52 +534,26 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 5. Modern Speed Dial Bento Grid (8 Columns on Wide/Desktop, 4 Columns on Mobile)
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .interactiveLiquidGlass(shape = RoundedCornerShape(24.dp), elevation = 3.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Transparent
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(AdBlockRadius.lg),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Outlined.StarOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Pintasan Cepat",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Text(
-                            text = if (isWide) "Tata Letak Desktop (8 Kolom)" else "Tata Letak Adaptif (4 Kolom)",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "Pintasan Cepat",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
 
-                    val cols = if (isWide) 8 else 4
+                    val cols = layoutProfile.speedDialColumns
                     val rows = defaultSpeedDialSites.chunked(cols)
                     rows.forEach { rowItems ->
                         Row(
@@ -652,12 +567,14 @@ fun HomeScreen(
                                     onClick = { onNavigate(item.url) }
                                 )
                             }
+                            repeat(cols - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
             }
 
-            // 6. Adaptive Bookmarks & Recent History Bento Panels (Side-by-Side on Wide/Desktop, Stacked on Mobile)
             if (bookmarks.isNotEmpty() || recentHistory.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(14.dp))
                 if (isWide && bookmarks.isNotEmpty() && recentHistory.isNotEmpty()) {
@@ -704,7 +621,6 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 7. 5-AI Collaborator Attribution Card (Antigravity, Gemini, Claude, ChatGPT, Meta Muse)
             DeveloperAiAttributionSection(
                 isCompact = !isWide,
                 showCardContainer = true
@@ -721,49 +637,36 @@ private fun BentoSpeedDialTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val tileInteraction = remember { MutableInteractionSource() }
     Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(
-                interactionSource = tileInteraction,
-                indication = null,
-                onClick = onClick
-            ),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 76.dp),
+        shape = RoundedCornerShape(AdBlockRadius.md),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 10.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(vertical = 10.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(site.accentColor.copy(alpha = 0.16f)),
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(AdBlockRadius.sm))
+                    .background(site.accentColor),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(site.accentColor),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = site.letter,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
-                            fontSize = 11.5.sp
-                        ),
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = site.letter,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontSize = 12.sp
+                    ),
+                    maxLines = 1
+                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -771,8 +674,7 @@ private fun BentoSpeedDialTile(
             Text(
                 text = site.title,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.SemiBold
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -781,10 +683,7 @@ private fun BentoSpeedDialTile(
             )
             Text(
                 text = site.subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Normal
-                ),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -802,27 +701,17 @@ private fun BentoQuickActionPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val btnInteraction = remember { MutableInteractionSource() }
     Surface(
-        modifier = modifier
-            .height(50.dp)
-            .interactiveLiquidGlass(
-                interactionSource = btnInteraction,
-                shape = RoundedCornerShape(16.dp),
-                elevation = 2.dp
-            )
-            .clickable(
-                interactionSource = btnInteraction,
-                indication = null,
-                onClick = onClick
-            ),
-        shape = RoundedCornerShape(16.dp),
-        color = Color.Transparent
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 52.dp),
+        shape = RoundedCornerShape(AdBlockRadius.md),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -834,15 +723,14 @@ private fun BentoQuickActionPill(
                     imageVector = icon,
                     contentDescription = label,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
                 if (!badgeText.isNullOrBlank()) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = badgeText,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 10.sp
+                            fontWeight = FontWeight.Bold
                         ),
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1
@@ -853,8 +741,7 @@ private fun BentoQuickActionPill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 10.5.sp
+                    fontWeight = FontWeight.Medium
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -870,14 +757,15 @@ private fun BentoAdShieldCard(
     adBlockModeName: String,
     trackerBlockEnabled: Boolean,
     trackersBlockedCount: Long,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier
-            .heightIn(min = 124.dp)
-            .interactiveLiquidGlass(shape = RoundedCornerShape(22.dp), elevation = 3.dp),
-        shape = RoundedCornerShape(22.dp),
-        color = Color.Transparent
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 112.dp),
+        shape = RoundedCornerShape(AdBlockRadius.lg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier
@@ -893,30 +781,27 @@ private fun BentoAdShieldCard(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(RoundedCornerShape(AdBlockRadius.sm))
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Shield,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(18.dp)
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(100.dp),
-                    color = if (adBlockEnabled) Color(0xFF10B981).copy(alpha = 0.16f)
+                    shape = RoundedCornerShape(AdBlockRadius.sm),
+                    color = if (adBlockEnabled) MaterialTheme.colorScheme.secondaryContainer
                     else MaterialTheme.colorScheme.surfaceContainerHighest
                 ) {
                     Text(
-                        text = if (adBlockEnabled) adBlockModeName else "Off",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp
-                        ),
-                        color = if (adBlockEnabled) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        text = if (adBlockEnabled) adBlockModeName else "Nonaktif",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (adBlockEnabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         maxLines = 1
                     )
                 }
@@ -925,20 +810,17 @@ private fun BentoAdShieldCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = if (trackersBlockedCount > 0) "$trackersBlockedCount Diblokir" else "AdShield Aktif",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp
-                ),
+                text = if (trackersBlockedCount > 0) "$trackersBlockedCount Diblokir" else "Perisai AdShield",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = if (trackerBlockEnabled) "Auto-Blokir Iklan, Pelacak & Pop-up" else "Pemblokir Iklan & Pop-up",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                text = if (trackerBlockEnabled) "Blokir iklan, pelacak, dan pop-up" else "Pemblokir iklan dan pop-up",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -954,24 +836,17 @@ private fun BentoDolbyStudioCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dolbyCardInteraction = remember { MutableInteractionSource() }
     val isAnyActive = dolbyAtmosEnabled || dolbyVisionEnabled
     Surface(
-        modifier = modifier
-            .heightIn(min = 124.dp)
-            .interactiveLiquidGlass(
-                isActive = isAnyActive,
-                interactionSource = dolbyCardInteraction,
-                shape = RoundedCornerShape(22.dp),
-                elevation = 3.dp
-            )
-            .clickable(
-                interactionSource = dolbyCardInteraction,
-                indication = null,
-                onClick = onClick
-            ),
-        shape = RoundedCornerShape(22.dp),
-        color = Color.Transparent
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 112.dp),
+        shape = RoundedCornerShape(AdBlockRadius.lg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            if (isAnyActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        )
     ) {
         Column(
             modifier = Modifier
@@ -986,17 +861,14 @@ private fun BentoDolbyStudioCard(
             ) {
                 DolbyAnimatedWaveBadge(isActive = isAnyActive)
                 Surface(
-                    shape = RoundedCornerShape(100.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    shape = RoundedCornerShape(AdBlockRadius.sm),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     Text(
-                        text = "Buka Studio",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        text = "Atur Audio/HDR",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         maxLines = 1
                     )
                 }
@@ -1006,22 +878,16 @@ private fun BentoDolbyStudioCard(
 
             Text(
                 text = "Dolby Atmos & Vision",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 15.5.sp
-                ),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Atmos: ${if (dolbyAtmosEnabled) "ON" else if (canEnableAtmos) "Siap" else "Off"}  •  Vision: ${if (dolbyVisionEnabled) "ON" else if (canEnableVision) "Siap" else "Off"}",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                ),
+                text = "Atmos: ${if (dolbyAtmosEnabled) "Aktif" else if (canEnableAtmos) "Siap" else "Tidak tersedia"} / Vision: ${if (dolbyVisionEnabled) "Aktif" else if (canEnableVision) "Siap" else "Tidak tersedia"}",
+                style = MaterialTheme.typography.bodySmall,
                 color = if (isAnyActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -1036,9 +902,10 @@ private fun BookmarksBentoPanel(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.liquidGlass(shape = RoundedCornerShape(22.dp), elevation = 2.dp),
-        shape = RoundedCornerShape(22.dp),
-        color = Color.Transparent
+        modifier = modifier,
+        shape = RoundedCornerShape(AdBlockRadius.lg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -1124,9 +991,10 @@ private fun HistoryBentoPanel(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.liquidGlass(shape = RoundedCornerShape(22.dp), elevation = 2.dp),
-        shape = RoundedCornerShape(22.dp),
-        color = Color.Transparent
+        modifier = modifier,
+        shape = RoundedCornerShape(AdBlockRadius.lg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -1259,7 +1127,7 @@ private fun ModernIncognitoNewTabPage(
 
                 TextButton(
                     onClick = onExitIncognito,
-                    modifier = Modifier.heightIn(min = 38.dp)
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Public,
@@ -1268,7 +1136,7 @@ private fun ModernIncognitoNewTabPage(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Tab Reguler", color = ChromeIncognitoAccent, fontWeight = FontWeight.Bold)
+                    Text("Tab Reguler", color = ChromeIncognitoAccent, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -1276,8 +1144,8 @@ private fun ModernIncognitoNewTabPage(
 
             Box(
                 modifier = Modifier
-                    .size(if (isCompactHeight) 56.dp else 72.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .size(if (isCompactHeight) 56.dp else 68.dp)
+                    .clip(RoundedCornerShape(AdBlockRadius.lg))
                     .background(ChromeIncognitoOmnibox),
                 contentAlignment = Alignment.Center
             ) {
@@ -1285,16 +1153,16 @@ private fun ModernIncognitoNewTabPage(
                     imageVector = Icons.Default.VisibilityOff,
                     contentDescription = "Mode Penyamaran",
                     tint = ChromeIncognitoAccent,
-                    modifier = Modifier.size(if (isCompactHeight) 28.dp else 36.dp)
+                    modifier = Modifier.size(if (isCompactHeight) 28.dp else 34.dp)
                 )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(
-                text = "Penjelajahan Samaran Ultra-Aman",
+                text = "Tab Samaran",
                 style = MaterialTheme.typography.headlineSmall.copy(
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     fontSize = if (isCompactHeight) 20.sp else 23.sp
                 ),
                 color = ChromeIncognitoText,
@@ -1306,15 +1174,15 @@ private fun ModernIncognitoNewTabPage(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .liquidGlass(shape = RoundedCornerShape(22.dp), isIncognito = true, elevation = 3.dp),
-                shape = RoundedCornerShape(22.dp),
-                color = Color.Transparent
+                    .heightIn(min = 52.dp),
+                shape = RoundedCornerShape(AdBlockRadius.lg),
+                color = ChromeIncognitoOmnibox,
+                border = BorderStroke(1.dp, ChromeIncognitoAccent.copy(alpha = 0.35f))
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -1324,85 +1192,84 @@ private fun ModernIncognitoNewTabPage(
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    TextField(
-                        value = searchInput,
-                        onValueChange = onSearchInputChange,
+                    Box(
                         modifier = Modifier.weight(1f),
-                        placeholder = {
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchInput.isEmpty()) {
                             Text(
-                                "Cari atau ketik URL secara privat...",
+                                "Cari atau ketik URL secara privat",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ChromeIncognitoSubtext,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        },
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            disabledContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                            cursorColor = ChromeIncognitoAccent,
-                            focusedTextColor = ChromeIncognitoText,
-                            unfocusedTextColor = ChromeIncognitoText
-                        ),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                if (searchInput.isNotBlank()) {
-                                    onSearchSubmit(searchInput.trim())
+                        }
+                        BasicTextField(
+                            value = searchInput,
+                            onValueChange = onSearchInputChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = ChromeIncognitoText
+                            ),
+                            cursorBrush = SolidColor(ChromeIncognitoAccent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    if (searchInput.isNotBlank()) {
+                                        onSearchSubmit(searchInput.trim())
+                                    }
                                 }
-                            }
+                            )
                         )
-                    )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            if (isWide) {
+            if (maxWidth >= 520.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     IncognitoBentoBlock(
-                        title = "Tidak Disimpan ke Disk:",
+                        title = "Tidak Disimpan ke Disk",
                         bullets = listOf(
-                            "Riwayat penjelajahan & pencarian",
-                            "Penyimpanan DOM (localStorage) & cookie pihak ketiga",
-                            "Data formulir & jejak sesi"
+                            "Riwayat penjelajahan dan pencarian",
+                            "Penyimpanan DOM (localStorage) dan cookie pihak ketiga",
+                            "Data formulir dan jejak sesi"
                         ),
                         modifier = Modifier.weight(1f)
                     )
                     IncognitoBentoBlock(
-                        title = "Perlindungan Aktif:",
+                        title = "Perlindungan Aktif",
                         bullets = listOf(
-                            "Blokir otomatis semua pop-up tab baru",
-                            "AdShield Ultra & Anti-Fingerprinting",
-                            "Isolasi penuh dari tab reguler"
+                            "Blokir pop-up tersembunyi dan pengalihan iklan",
+                            "Pemblokir iklan, pelacak, dan anti-fingerprinting",
+                            "Isolasi sesi dari tab reguler"
                         ),
                         modifier = Modifier.weight(1f)
                     )
                 }
             } else {
                 IncognitoBentoBlock(
-                    title = "Tidak Disimpan ke Disk:",
+                    title = "Tidak Disimpan ke Disk",
                     bullets = listOf(
-                        "Riwayat penjelajahan & pencarian",
-                        "Penyimpanan DOM (localStorage) & cookie pihak ketiga",
-                        "Data formulir & jejak sesi"
+                        "Riwayat penjelajahan dan pencarian",
+                        "Penyimpanan DOM (localStorage) dan cookie pihak ketiga",
+                        "Data formulir dan jejak sesi"
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 IncognitoBentoBlock(
-                    title = "Perlindungan Aktif:",
+                    title = "Perlindungan Aktif",
                     bullets = listOf(
-                        "Blokir otomatis semua pop-up tab baru",
-                        "AdShield Ultra & Anti-Fingerprinting",
-                        "Isolasi penuh dari tab reguler"
+                        "Blokir pop-up tersembunyi dan pengalihan iklan",
+                        "Pemblokir iklan, pelacak, dan anti-fingerprinting",
+                        "Isolasi sesi dari tab reguler"
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1418,9 +1285,10 @@ private fun IncognitoBentoBlock(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.liquidGlass(shape = RoundedCornerShape(18.dp), isIncognito = true, elevation = 2.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = Color.Transparent
+        modifier = modifier,
+        shape = RoundedCornerShape(AdBlockRadius.md),
+        color = ChromeIncognitoSurface,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(

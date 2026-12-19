@@ -53,7 +53,8 @@ object BrowserExtensionManager {
     private const val TAG = "BrowserExtensionMgr"
     private const val PREFS_NAME = "chrome_extensions_prefs_v1"
     private const val KEY_EXTENSIONS_JSON = "installed_extensions_json_v1"
-    private const val KEY_EXTENSIONS_HMAC = "installed_extensions_hmac_v1"
+    private const val KEY_EXTENSIONS_PQ_SIG = "installed_extensions_pq_sig_v1"
+    private const val PQ_SIG_DOMAIN = "alex-extensions-store-v1"
     private const val KEY_SEEDED_DEFAULTS = "seeded_default_extensions_v1"
     private const val KEY_DEFAULT_OFF_V2 = "builtin_extensions_default_off_v2"
 
@@ -411,51 +412,60 @@ object BrowserExtensionManager {
             prefs.edit().putBoolean(KEY_SEEDED_DEFAULTS, true).apply()
             return BUILT_IN_EXTENSIONS
         }
-
-        // HMAC-SHA256 integrity check against offline tampering
-        var isTampered = false
-        if (com.example.security.KeystoreCrypto.isKeystoreAvailable()) {
-            val storedMac = prefs.getString(KEY_EXTENSIONS_HMAC, null)
-            val rawBytes = raw.toByteArray(Charsets.UTF_8)
-            if (storedMac != null) {
-                if (!com.example.security.KeystoreCrypto.verifyIntegrityMac(rawBytes, storedMac, context)) {
-                    Log.e(TAG, "EXTENSION INTEGRITY VIOLATION: HMAC verification failed! Extensions may have been tampered with.")
-                    isTampered = true
-                }
-            } else {
-                val computedMac = com.example.security.KeystoreCrypto.computeIntegrityMac(rawBytes, context)
-                prefs.edit().putString(KEY_EXTENSIONS_HMAC, computedMac).apply()
+        val builtInById = BUILT_IN_EXTENSIONS.associateBy { it.id }
+        val storedSig = prefs.getString(KEY_EXTENSIONS_PQ_SIG, null)?.trim().orEmpty()
+        val enforcePqSigning = SettingsManager(context).pqScriptSigningEnforced
+        var signatureTampered = false
+        if (storedSig.isNotEmpty()) {
+            val valid = com.example.crypto.QuantumKeyVault.verifyPayload(
+                context = context,
+                payload = raw.toByteArray(Charsets.UTF_8),
+                signatureBase64 = storedSig,
+                domain = PQ_SIG_DOMAIN
+            )
+            if (!valid && enforcePqSigning) {
+                signatureTampered = true
+                SecurityLogger.logTamperDetected(
+                    TAG,
+                    "Extension store ML-DSA-87+Ed25519 signature verification failed; quarantining third-party extensions"
+                )
             }
+        } else if (enforcePqSigning) {
+            // Fail closed: missing/stripped detached PQ signature must NEVER auto-sign untrusted JSON.
+            signatureTampered = true
+            SecurityLogger.logTamperDetected(
+                TAG,
+                "Extension store missing ML-DSA-87+Ed25519 signature; quarantining third-party extensions"
+            )
         }
 
-        val builtInById = BUILT_IN_EXTENSIONS.associateBy { it.id }
         var parsed = parseExtensionsJson(raw)
             .filter { it.id != "ext_fullscreen_kiwi_pro" && !it.name.equals("Full Screen Immersive Tool", ignoreCase = true) }
             .map { ext ->
                 val latestBuiltIn = builtInById[ext.id]
-                if (latestBuiltIn != null && ext.sourceType == ExtensionSourceType.BUILT_IN) {
+                if (latestBuiltIn != null) {
+                    // Always enforce authentic built-in code/sourceType by ID so external imports cannot hijack built-in slots.
                     ext.copy(
                         jsCode = latestBuiltIn.jsCode,
                         cssCode = latestBuiltIn.cssCode,
-                        version = latestBuiltIn.version
+                        version = latestBuiltIn.version,
+                        sourceType = ExtensionSourceType.BUILT_IN,
+                        isEnabled = if (signatureTampered) false else ext.isEnabled,
+                        allowInPrivate = if (signatureTampered) false else ext.allowInPrivate
                     )
+                } else if (signatureTampered) {
+                    ext.copy(isEnabled = false, allowInPrivate = false)
                 } else {
                     ext
                 }
             }
-
-        if (isTampered) {
-            // Safety containment: disable all non-built-in extensions if storage was modified out-of-band
-            parsed = parsed.map { ext ->
-                if (ext.sourceType != ExtensionSourceType.BUILT_IN) ext.copy(isEnabled = false) else ext
-            }
-        }
-
         // Migrasi sekali: bawaan yang tersimpan aktif dimatikan. Setelah ini, status hanya berubah saat user mengaktifkannya.
         if (!prefs.getBoolean(KEY_DEFAULT_OFF_V2, false)) {
             parsed = parsed.map { if (it.sourceType == ExtensionSourceType.BUILT_IN) it.copy(isEnabled = false) else it }
-            saveExtensions(context, parsed)
-            prefs.edit().putBoolean(KEY_DEFAULT_OFF_V2, true).apply()
+            if (!signatureTampered) {
+                saveExtensions(context, parsed)
+                prefs.edit().putBoolean(KEY_DEFAULT_OFF_V2, true).apply()
+            }
         }
         if (parsed.isEmpty()) return BUILT_IN_EXTENSIONS
 
@@ -464,7 +474,10 @@ object BrowserExtensionManager {
         val missingBuiltIns = BUILT_IN_EXTENSIONS.filter { it.id !in existingIds }
         return if (missingBuiltIns.isNotEmpty()) {
             val merged = parsed + missingBuiltIns
-            saveExtensions(context, merged)
+            // Never bless/re-sign tampered extension stores during built-in reconciliation.
+            if (!signatureTampered) {
+                saveExtensions(context, merged)
+            }
             merged
         } else {
             parsed
@@ -473,19 +486,67 @@ object BrowserExtensionManager {
 
     fun saveExtensions(context: Context, extensions: List<BrowserExtension>) {
         val prefs = getSecurePrefs(context)
-        val serialized = serializeExtensionsJson(extensions)
-        val editor = prefs.edit()
-            .putString(KEY_EXTENSIONS_JSON, serialized)
-            .putBoolean(KEY_SEEDED_DEFAULTS, true)
-
-        if (com.example.security.KeystoreCrypto.isKeystoreAvailable()) {
-            val mac = com.example.security.KeystoreCrypto.computeIntegrityMac(
-                serialized.toByteArray(Charsets.UTF_8),
-                context
+        val json = serializeExtensionsJson(extensions)
+        val pqSig = try {
+            com.example.crypto.QuantumKeyVault.signPayload(
+                context = context,
+                payload = json.toByteArray(Charsets.UTF_8),
+                domain = PQ_SIG_DOMAIN
             )
-            editor.putString(KEY_EXTENSIONS_HMAC, mac)
+        } catch (_: Throwable) {
+            null
+        }
+        val editor = prefs.edit()
+            .putString(KEY_EXTENSIONS_JSON, json)
+            .putBoolean(KEY_SEEDED_DEFAULTS, true)
+        if (!pqSig.isNullOrBlank()) {
+            editor.putString(KEY_EXTENSIONS_PQ_SIG, pqSig)
         }
         editor.apply()
+    }
+
+    internal fun prepareRotatedSignature(
+        prefs: android.content.SharedPreferences,
+        oldSigPublicKey: com.example.crypto.PostQuantumCryptoEngine.HybridSigningPublicKey,
+        newSigPrivateKey: com.example.crypto.PostQuantumCryptoEngine.HybridSigningPrivateKey
+    ): Pair<String, String>? {
+        val raw = prefs.getString(KEY_EXTENSIONS_JSON, null) ?: return null
+        val oldSigB64 = prefs.getString(KEY_EXTENSIONS_PQ_SIG, null)?.trim().orEmpty()
+        if (raw.isBlank() || oldSigB64.isEmpty()) return null
+        val payload = raw.toByteArray(Charsets.UTF_8)
+        val domainBytes = PQ_SIG_DOMAIN.toByteArray(Charsets.UTF_8)
+        val verified = try {
+            val oldSig = com.example.crypto.PostQuantumCryptoEngine.HybridSignature.decode(
+                Base64.decode(oldSigB64, Base64.NO_WRAP)
+            )
+            com.example.crypto.PostQuantumCryptoEngine.hybridVerify(
+                publicKey = oldSigPublicKey,
+                message = payload,
+                signature = oldSig,
+                domainContext = domainBytes
+            )
+        } catch (_: Throwable) {
+            false
+        }
+        if (!verified) return null
+        val newSig = com.example.crypto.PostQuantumCryptoEngine.hybridSign(
+            privateKey = newSigPrivateKey,
+            message = payload,
+            domainContext = domainBytes
+        )
+        return KEY_EXTENSIONS_PQ_SIG to Base64.encodeToString(newSig.encode(), Base64.NO_WRAP)
+    }
+
+    internal fun resignPersistedExtensions(context: Context) {
+        val prefs = getSecurePrefs(context)
+        val raw = prefs.getString(KEY_EXTENSIONS_JSON, null) ?: return
+        if (raw.isBlank()) return
+        val newSig = com.example.crypto.QuantumKeyVault.signPayload(
+            context = context,
+            payload = raw.toByteArray(Charsets.UTF_8),
+            domain = PQ_SIG_DOMAIN
+        )
+        prefs.edit().putString(KEY_EXTENSIONS_PQ_SIG, newSig).apply()
     }
 
     fun serializeExtensionsJson(extensions: List<BrowserExtension>): String {
@@ -679,122 +740,123 @@ object BrowserExtensionManager {
             .filter { it.isNotBlank() }
             .ifEmpty { listOf("*") }
         val matchesJson = JSONArray(cleanMatches).toString()
+        // Bind GM_* helpers lexically inside the userscript's enclosing IIFE instead of exposing them on window.
         return """
-            if (typeof window.GM_addStyle === 'undefined') {
-                window.GM_addStyle = function(css) {
-                    var s = document.createElement('style');
-                    s.textContent = String(css || '');
-                    (document.head || document.documentElement).appendChild(s);
-                    return s;
-                };
-            }
-            if (typeof window.GM_setValue === 'undefined' || typeof window.GM_getValue === 'undefined') {
-                (function() {
-                    var __gmPrivateStore = Object.create(null);
-                    window.GM_setValue = function(k, v) {
-                        try { __gmPrivateStore['__gm_' + String(k)] = JSON.stringify(v); } catch(e) {}
-                    };
-                    window.GM_getValue = function(k, defVal) {
+            var GM_addStyle = function(css) {
+                var s = document.createElement('style');
+                s.textContent = String(css || '');
+                (document.head || document.documentElement).appendChild(s);
+                return s;
+            };
+            var __gmStoragePair = (function() {
+                var __gmPrivateStore = Object.create(null);
+                var _stringify = JSON.stringify;
+                var _parse = JSON.parse;
+                return {
+                    set: function(k, v) {
+                        try { __gmPrivateStore['__gm_' + String(k)] = _stringify(v); } catch(e) {}
+                    },
+                    get: function(k, defVal) {
                         try {
                             var key = '__gm_' + String(k);
                             return Object.prototype.hasOwnProperty.call(__gmPrivateStore, key)
-                                ? JSON.parse(__gmPrivateStore[key])
+                                ? _parse(__gmPrivateStore[key])
                                 : defVal;
                         } catch(e) { return defVal; }
-                    };
-                })();
-            }
-            if (typeof window.GM_xmlhttpRequest === 'undefined') {
-                (function() {
-                    var allowedScopes = $matchesJson;
-                    function isPrivateOrLocalHost(h) {
-                        if (!h) return true;
-                        var host = h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-                        if (!host || host === 'localhost' || host.endsWith('.localhost') ||
-                            host.endsWith('.local') || host.endsWith('.internal') ||
-                            host.endsWith('.home.arpa') || host.endsWith('.lan')) {
+                    }
+                };
+            })();
+            var GM_setValue = __gmStoragePair.set;
+            var GM_getValue = __gmStoragePair.get;
+            var GM_xmlhttpRequest = (function() {
+                var allowedScopes = $matchesJson;
+                function isPrivateOrLocalHost(h) {
+                    if (!h) return true;
+                    var host = h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+                    if (!host || host === 'localhost' || host.endsWith('.localhost') ||
+                        host.endsWith('.local') || host.endsWith('.internal') ||
+                        host.endsWith('.home.arpa') || host.endsWith('.lan')) {
+                        return true;
+                    }
+                    if (host.indexOf(':') !== -1) {
+                        if (host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '::' ||
+                            /^fe[89ab][0-9a-f]:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host)) {
                             return true;
                         }
-                        if (host.indexOf(':') !== -1) {
-                            if (host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '::' ||
-                                /^fe[89ab][0-9a-f]:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host)) {
-                                return true;
+                    }
+                    var ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+                    if (ipv4) {
+                        var a = parseInt(ipv4[1], 10), b = parseInt(ipv4[2], 10);
+                        if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+                        if (a === 169 && b === 254) return true;
+                        if (a === 192 && b === 168) return true;
+                        if (a === 172 && b >= 16 && b <= 31) return true;
+                        if (a === 100 && b >= 64 && b <= 127) return true;
+                    }
+                    return false;
+                }
+                function isHostInScope(targetHost) {
+                    var th = targetHost.toLowerCase().replace(/^www\./, '');
+                    var pageHost = (window.location && window.location.hostname || '').toLowerCase().replace(/^www\./, '');
+                    if (pageHost && (th === pageHost || th.endsWith('.' + pageHost))) return true;
+                    for (var i = 0; i < allowedScopes.length; i++) {
+                        var pat = String(allowedScopes[i] || '').toLowerCase().replace(/^\*\./, '').replace(/^www\./, '');
+                        if (pat === '*' || th === pat || (pat && th.endsWith('.' + pat))) return true;
+                    }
+                    return false;
+                }
+                return function(details) {
+                    if (!details || typeof details.url !== 'string') return;
+                    var parsed;
+                    try {
+                        parsed = new URL(details.url.trim(), window.location.href);
+                    } catch (e) {
+                        if (details.onerror) details.onerror(new Error('Invalid GM_xmlhttpRequest URL'));
+                        return;
+                    }
+                    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+                        if (details.onerror) details.onerror(new Error('Blocked unsafe GM_xmlhttpRequest scheme'));
+                        return;
+                    }
+                    var targetHost = (parsed.hostname || '').toLowerCase();
+                    if (isPrivateOrLocalHost(targetHost)) {
+                        if (details.onerror) details.onerror(new Error('Blocked GM_xmlhttpRequest to private/local address'));
+                        return;
+                    }
+                    if (!isHostInScope(targetHost)) {
+                        if (details.onerror) details.onerror(new Error('Blocked GM_xmlhttpRequest outside extension host scope'));
+                        return;
+                    }
+                    var safeHeaders = {};
+                    if (details.headers && typeof details.headers === 'object') {
+                        Object.keys(details.headers).forEach(function(k) {
+                            var lk = String(k).toLowerCase().trim();
+                            if (lk && lk !== 'cookie' && lk !== 'cookie2' &&
+                                lk !== 'authorization' && lk !== 'proxy-authorization' &&
+                                lk !== 'host' && lk !== 'origin' && lk !== 'referer' &&
+                                lk.indexOf('sec-') !== 0 && lk.indexOf('proxy-') !== 0) {
+                                safeHeaders[k] = String(details.headers[k]);
                             }
-                        }
-                        var ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-                        if (ipv4) {
-                            var a = parseInt(ipv4[1], 10), b = parseInt(ipv4[2], 10);
-                            if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
-                            if (a === 169 && b === 254) return true;
-                            if (a === 192 && b === 168) return true;
-                            if (a === 172 && b >= 16 && b <= 31) return true;
-                            if (a === 100 && b >= 64 && b <= 127) return true;
-                        }
-                        return false;
+                        });
                     }
-                    function isHostInScope(targetHost) {
-                        var th = targetHost.toLowerCase().replace(/^www\./, '');
-                        var pageHost = (window.location && window.location.hostname || '').toLowerCase().replace(/^www\./, '');
-                        if (pageHost && (th === pageHost || th.endsWith('.' + pageHost))) return true;
-                        for (var i = 0; i < allowedScopes.length; i++) {
-                            var pat = String(allowedScopes[i] || '').toLowerCase().replace(/^\*\./, '').replace(/^www\./, '');
-                            if (pat === '*' || th === pat || (pat && th.endsWith('.' + pat))) return true;
-                        }
-                        return false;
-                    }
-                    window.GM_xmlhttpRequest = function(details) {
-                        if (!details || typeof details.url !== 'string') return;
-                        var parsed;
-                        try {
-                            parsed = new URL(details.url.trim(), window.location.href);
-                        } catch (e) {
-                            if (details.onerror) details.onerror(new Error('Invalid GM_xmlhttpRequest URL'));
-                            return;
-                        }
-                        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-                            if (details.onerror) details.onerror(new Error('Blocked unsafe GM_xmlhttpRequest scheme'));
-                            return;
-                        }
-                        var targetHost = (parsed.hostname || '').toLowerCase();
-                        if (isPrivateOrLocalHost(targetHost)) {
-                            if (details.onerror) details.onerror(new Error('Blocked GM_xmlhttpRequest to private/local address'));
-                            return;
-                        }
-                        if (!isHostInScope(targetHost)) {
-                            if (details.onerror) details.onerror(new Error('Blocked GM_xmlhttpRequest outside extension host scope'));
-                            return;
-                        }
-                        var safeHeaders = {};
-                        if (details.headers && typeof details.headers === 'object') {
-                            Object.keys(details.headers).forEach(function(k) {
-                                var lk = String(k).toLowerCase().trim();
-                                if (lk && lk !== 'cookie' && lk !== 'cookie2' &&
-                                    lk !== 'authorization' && lk !== 'proxy-authorization' &&
-                                    lk !== 'host' && lk !== 'origin' && lk !== 'referer' &&
-                                    lk.indexOf('sec-') !== 0 && lk.indexOf('proxy-') !== 0) {
-                                    safeHeaders[k] = String(details.headers[k]);
-                                }
+                    fetch(parsed.href, {
+                        method: details.method || 'GET',
+                        headers: safeHeaders,
+                        body: details.data,
+                        credentials: 'omit',
+                        cache: 'no-store',
+                        redirect: 'error',
+                        mode: 'cors'
+                    })
+                        .then(function(r) {
+                            return r.text().then(function(t) {
+                                var bounded = (t && t.length > 1048576) ? t.slice(0, 1048576) : t;
+                                if (details.onload) details.onload({ status: r.status, responseText: bounded });
                             });
-                        }
-                        fetch(parsed.href, {
-                            method: details.method || 'GET',
-                            headers: safeHeaders,
-                            body: details.data,
-                            credentials: 'omit',
-                            cache: 'no-store',
-                            redirect: 'error',
-                            mode: 'cors'
                         })
-                            .then(function(r) {
-                                return r.text().then(function(t) {
-                                    var bounded = (t && t.length > 1048576) ? t.slice(0, 1048576) : t;
-                                    if (details.onload) details.onload({ status: r.status, responseText: bounded });
-                                });
-                            })
-                            .catch(function(e) { if (details.onerror) details.onerror(e); });
-                    };
-                })();
-            }
+                        .catch(function(e) { if (details.onerror) details.onerror(e); });
+                };
+            })();
         """.trimIndent()
     }
 
@@ -1081,7 +1143,13 @@ object BrowserExtensionManager {
                     val manifestContent = findBundledFile(filesMap, "manifest.json")
                     if (manifestContent != null) {
                         val ext = parseWebExtensionManifestJson(manifestContent, filesMap)
-                        if (ext != null) return@withContext listOf(ext)
+                        if (ext != null) {
+                            return@withContext listOf(
+                                enforceExternalImportSafety(
+                                    ext.copy(sourceType = ExtensionSourceType.EXTERNAL_FILE)
+                                )
+                            )
+                        }
                     }
                     // Fallback: combine any .js / .css inside the zip
                     val combinedJs = filesMap.filterKeys { it.endsWith(".js", true) }.values.joinToString("\n")
@@ -1115,16 +1183,31 @@ object BrowserExtensionManager {
             }
         }
 
-    private val safeExtensionHttpClient: okhttp3.OkHttpClient by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .dns(FilterListManager.SAFE_PUBLIC_DNS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+    private val balancedExtensionHttpClient: okhttp3.OkHttpClient by lazy {
+        com.example.crypto.QuantumTlsHardening.applyHardenedTls(
+            okhttp3.OkHttpClient.Builder()
+                .dns(FilterListManager.SAFE_PUBLIC_DNS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS),
+            forceStrictTls13 = false
+        ).build()
+    }
+
+    private val strictTls13ExtensionHttpClient: okhttp3.OkHttpClient by lazy {
+        balancedExtensionHttpClient.newBuilder()
+            .connectionSpecs(listOf(com.example.crypto.QuantumTlsHardening.STRICT_POST_QUANTUM_TLS13_SPEC))
             .build()
     }
+
+    private val safeExtensionHttpClient: okhttp3.OkHttpClient
+        get() = if (com.example.crypto.QuantumTlsHardening.isStrictTls13Mode()) {
+            strictTls13ExtensionHttpClient
+        } else {
+            balancedExtensionHttpClient
+        }
 
     suspend fun importExtensionFromUrl(urlStr: String): Result<List<BrowserExtension>> =
         withContext(Dispatchers.IO) {
@@ -1236,7 +1319,6 @@ object BrowserExtensionManager {
         if (trimmed.isEmpty()) return emptyList()
         val lowerName = fileName.lowercase(Locale.US)
 
-        // 1. Check if JSON (Extension bundle or manifest.json)
         if (lowerName.endsWith(".json") || trimmed.startsWith("{") || trimmed.startsWith("[")) {
             val fromJson = parseExtensionsJson(trimmed)
             if (fromJson.isNotEmpty()) {
@@ -1248,7 +1330,6 @@ object BrowserExtensionManager {
             }
         }
 
-        // 2. Check if CSS UserStyle
         if (lowerName.endsWith(".css")) {
             val cssExt = parseCssExtension(trimmed, fileName)
             if (cssExt != null) {
@@ -1260,7 +1341,6 @@ object BrowserExtensionManager {
             }
         }
 
-        // 3. Parse as Userscript (.user.js) or standard JavaScript (.js)
         val jsExt = parseUserScriptOrJs(trimmed, fileName)
         return if (jsExt != null) {
             listOf(
@@ -1273,12 +1353,27 @@ object BrowserExtensionManager {
         }
     }
 
+    internal val BUILT_IN_EXTENSION_IDS: Set<String> by lazy {
+        BUILT_IN_EXTENSIONS.map { it.id }.toSet()
+    }
+
     internal fun enforceExternalImportSafety(ext: BrowserExtension): BrowserExtension {
-        if (ext.sourceType == ExtensionSourceType.BUILT_IN) return ext
-        val isExternalImport = ext.sourceType == ExtensionSourceType.EXTERNAL_FILE ||
-            ext.sourceType == ExtensionSourceType.EXTERNAL_URL
+        val safeSource = if (ext.sourceType == ExtensionSourceType.BUILT_IN) {
+            ExtensionSourceType.EXTERNAL_FILE
+        } else {
+            ext.sourceType
+        }
+        val safeId = if (ext.id.isBlank() || ext.id in BUILT_IN_EXTENSION_IDS) {
+            "ext_import_" + UUID.randomUUID().toString()
+        } else {
+            ext.id
+        }
+        val isExternalImport = safeSource == ExtensionSourceType.EXTERNAL_FILE ||
+            safeSource == ExtensionSourceType.EXTERNAL_URL
         val hasWildcardAllSites = ext.matches.isEmpty() || ext.matches.contains("*")
         return ext.copy(
+            id = safeId,
+            sourceType = safeSource,
             isEnabled = if (isExternalImport || hasWildcardAllSites) false else ext.isEnabled,
             allowInPrivate = false
         )
@@ -1392,7 +1487,6 @@ object BrowserExtensionManager {
         }
 
         try {
-            // 1. Inject CSS if present
             if (extension.cssCode.isNotBlank()) {
                 val encodedCss = Base64.encodeToString(
                     extension.cssCode.toByteArray(Charsets.UTF_8),
@@ -1428,20 +1522,19 @@ object BrowserExtensionManager {
                 }
             }
 
-            // 2. Inject JS if present
             if (extension.jsCode.isNotBlank()) {
-                val encodedJs = Base64.encodeToString(
-                    extension.jsCode.toByteArray(Charsets.UTF_8),
-                    Base64.NO_WRAP
-                )
+                // Inject directly inside an isolated IIFE without calling mutable window.atob or new Function.
+                val sanitizedExtJs = extension.jsCode
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029")
                 val quotedExtErrorPrefix = JSONObject.quote("Extension error [${extension.name}]:")
                 val jsWrapper = """
                     (function() {
                         try {
                             window.__extManualTrigger = $isManualTrigger;
-                            var src = decodeURIComponent(escape(window.atob('$encodedJs')));
-                            var fn = new Function(src);
-                            var out = fn();
+                            var out = (function() {
+                                $sanitizedExtJs
+                            })();
                             return out !== undefined && out !== null ? String(out) : 'Ekstensi dijalankan';
                         } catch (err) {
                             console.error($quotedExtErrorPrefix, err);

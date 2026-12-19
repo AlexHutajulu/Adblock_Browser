@@ -20,11 +20,7 @@ import com.example.ui.theme.interactiveLiquidGlass
 import com.example.ui.theme.isAppInDarkTheme
 import com.example.ui.theme.isLiquidGlassEnabled
 
-/**
- * Permukaan kaca cair optik berlapis yang ringan & stabil (Zero-Allocation DrawCache).
- * enabled=false memakai surface solid Material 3.
- * Tidak memakai RenderEffect blur, sehingga 100% stabil 60/120 FPS di semua perangkat.
- */
+/** Layered glass container without RenderEffect blur; falls back to a solid Material 3 surface when disabled. */
 @Composable
 fun LiquidGlassSurface(
     modifier: Modifier = Modifier,

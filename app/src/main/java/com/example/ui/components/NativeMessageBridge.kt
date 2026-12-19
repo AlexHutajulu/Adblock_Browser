@@ -14,26 +14,8 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
- * SECURITY FIX (audit H2): replaces `addJavascriptInterface`.
- *
- * `addJavascriptInterface` exposes the native object to every frame,
- * including third-party ad iframes, with no way to tell who is calling.
- * This bridge uses `WebViewCompat.addWebMessageListener`, which gives the
- * caller's origin and whether the message came from the main frame. Messages
- * from iframes, opaque/non-web origins, or origins that do not match the page
- * currently loaded in the tab are dropped.
- *
- * Page-side API:
- * - [SHIM_JS] defines `window.AlexBrowserNative` in the top frame as a thin
- *   wrapper that sends `{"m": method, "a": [args]}` over [NATIVE_PORT], so
- *   existing injected scripts keep calling `window.AlexBrowserNative.x(...)`.
- * - `getCosmeticCss` is asynchronous now: use
- *   `AlexBrowserNative.getCosmeticCssAsync(host, callback)`.
- * - DevTools posts the selected-element JSON directly to [DEVTOOLS_PORT].
- *
- * If the installed WebView does not support WEB_MESSAGE_LISTENER, the bridge
- * is not installed at all and the related features are turned off. We do not
- * fall back to the insecure interface.
+ * Origin-checked WebView bridge backed by `WebViewCompat.addWebMessageListener` instead of `addJavascriptInterface`.
+ * Drops messages from iframes or mismatched origins, and disables the bridge rather than falling back if unsupported.
  */
 object NativeMessageBridge {
     private const val TAG = "NativeMessageBridge"
@@ -48,14 +30,10 @@ object NativeMessageBridge {
     private const val MAX_METHOD_LENGTH = 64
     private const val MAX_ARGS = 8
 
-    /**
-     * The object has to be injected for any site the user visits, so the
-     * origin rule is a wildcard. Trust is decided per message in
-     * [isTrustedSender] (main frame plus matching page origin).
-     */
+    // Wildcard rule is required for arbitrary user navigation; trust is enforced per message in isTrustedSender.
     private val ALLOWED_ORIGIN_RULES = setOf("*")
 
-    /** Same threading model as the old binder-thread JS interface. */
+    // Single background thread matching the old binder-thread JS interface model.
     private val dispatchExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "AlexNativeBridge").apply { isDaemon = true }
     }
@@ -74,13 +52,31 @@ object NativeMessageBridge {
     var port = window.$NATIVE_PORT;
     if (!port) return;
     if (window.AlexBrowserNative && window.AlexBrowserNative.__alexShim) return;
+    // Conceal raw native WebMessagePort immediately at document-start so page JS cannot post directly to it.
+    try {
+      delete window.$NATIVE_PORT;
+    } catch (e) {}
+    try {
+      Object.defineProperty(window, '$NATIVE_PORT', {
+        value: undefined, writable: false, configurable: false, enumerable: false
+      });
+    } catch (e) {}
+    // Capture pristine document-start builtins before any page script can monkey-patch them.
+    var _stringify = JSON.stringify;
+    var _parse = JSON.parse;
+    var _post = port.postMessage.bind(port);
+    var _fetch = (typeof window.fetch === 'function') ? window.fetch.bind(window) : null;
+    var _FileReader = (typeof window.FileReader === 'function') ? window.FileReader : null;
+    var _readAsDataURL = (_FileReader && _FileReader.prototype) ? _FileReader.prototype.readAsDataURL : null;
+    var _respBlob = (typeof Response !== 'undefined' && Response.prototype) ? Response.prototype.blob : null;
+    var _then = Promise.prototype.then;
     var send = function(m, a) {
-      try { port.postMessage(JSON.stringify({ m: m, a: a })); } catch (e) {}
+      try { _post(_stringify({ m: m, a: a })); } catch (e) {}
     };
     var cssCallbacks = [];
     port.onmessage = function(ev) {
       try {
-        var d = JSON.parse(ev.data);
+        var d = _parse(ev.data);
         if (d && d.m === 'cosmeticCss') {
           var cbs = cssCallbacks; cssCallbacks = [];
           for (var i = 0; i < cbs.length; i++) { try { cbs[i](String(d.css || '')); } catch (e) {} }
@@ -98,6 +94,24 @@ object NativeMessageBridge {
       onElementZapperSelected: function(s, t, tok) { send('onElementZapperSelected', [String(s), String(t), String(tok)]); },
       onWebRtcBlocked: function(u) { send('onWebRtcBlocked', [String(u)]); },
       downloadVerifiedBlob: function(b, d, f, m, tok) { send('downloadVerifiedBlob', [String(b), String(d), String(f), String(m), String(tok || '')]); },
+      __extractVerifiedBlob: function(blobUrl, fileName, fallbackMime, tok) {
+        try {
+          if (!_fetch || !_FileReader || !_readAsDataURL || !_respBlob) return false;
+          var p1 = _fetch(String(blobUrl));
+          var p2 = _then.call(p1, function(r) { return _respBlob.call(r); });
+          _then.call(p2, function(b) {
+            if (!b || b.size > 15 * 1024 * 1024) return;
+            var reader = new _FileReader();
+            reader.onloadend = function() {
+              if (typeof reader.result === 'string') {
+                send('downloadVerifiedBlob', [String(blobUrl), reader.result, String(fileName || ''), String(b.type || fallbackMime || ''), String(tok || '')]);
+              }
+            };
+            _readAsDataURL.call(reader, b);
+          });
+          return true;
+        } catch (e) { return false; }
+      },
       getCosmeticCssAsync: function(h, cb) {
         if (typeof cb !== 'function') return;
         cssCallbacks.push(cb);
@@ -116,10 +130,6 @@ object NativeMessageBridge {
 
     private fun isDocumentStartSupported(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-
-    // ---------------------------------------------------------------------
-    // Pure validation helpers (unit-tested)
-    // ---------------------------------------------------------------------
 
     /** Lower-cased host of an http(s) origin/URL, or null for anything else. */
     internal fun webHostOf(originOrUrl: String?): String? {
@@ -141,11 +151,7 @@ object NativeMessageBridge {
         return host.lowercase().trimEnd('.').takeIf { it.isNotEmpty() }
     }
 
-    /**
-     * A message is trusted only if it comes from the top-level frame, the
-     * origin is a real web origin (no opaque/file/data/content), and the
-     * origin host equals the host of the page currently loaded in the tab.
-     */
+    /** Requires a top-level frame, an http(s) origin, and (when requested) a host matching the tab URL. */
     internal fun isTrustedSender(
         sourceOrigin: String?,
         isMainFrame: Boolean,
@@ -176,21 +182,9 @@ object NativeMessageBridge {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Installation
-    // ---------------------------------------------------------------------
-
     /**
-     * Installs the main bridge on [webView]. Call this before the first
-     * navigation, and before any other document-start script that uses
-     * `window.AlexBrowserNative`, because document-start scripts run in the
-     * order they were added.
-     *
-     * [onCall] runs on a background thread. [onCosmeticCss] runs on a
-     * background thread and returns CSS for the verified origin host; the
-     * reply goes back to the page on the UI thread.
-     *
-     * @return false if the WebView does not support the secure bridge.
+     * Must be called before navigation and before any document-start script using `window.AlexBrowserNative`.
+     * Runs [onCall] and [onCosmeticCss] on a background thread; returns false if WEB_MESSAGE_LISTENER is unsupported.
      */
     fun install(
         webView: WebView,
@@ -217,9 +211,7 @@ object NativeMessageBridge {
                 val call = parseCall(raw, originHost) ?: return@addWebMessageListener
 
                 if (call.method == "getCosmeticCss") {
-                    // Read-only and scoped to the sender's own origin, so the
-                    // page-URL match is not needed. This message can arrive at
-                    // document start, before onPageStarted has updated the URL.
+                    // Read-only and scoped to sender origin; may arrive at document start before onPageStarted updates the URL.
                     dispatchExecutor.execute {
                         val css = try { onCosmeticCss(call.originHost) } catch (_: Exception) { "" }
                         val reply = JSONObject().put("m", "cosmeticCss").put("css", css).toString()
@@ -258,10 +250,7 @@ object NativeMessageBridge {
         }
     }
 
-    /**
-     * For WebViews without DOCUMENT_START_SCRIPT, call this from
-     * `onPageStarted`/`onPageFinished`. Safe to call more than once.
-     */
+    /** Idempotent fallback for WebViews without DOCUMENT_START_SCRIPT; call from onPageStarted/onPageFinished. */
     fun ensureShimFallback(webView: WebView) {
         if (!isSupported() || isDocumentStartSupported()) return
         try {
@@ -269,10 +258,7 @@ object NativeMessageBridge {
         } catch (_: Exception) {}
     }
 
-    /**
-     * Installs the DevTools listener. Like `addJavascriptInterface`, a page
-     * only sees it after its next navigation.
-     */
+    /** Installs the DevTools listener; takes effect on the next page navigation. */
     fun installDevTools(
         webView: WebView,
         bridge: DevToolsJsBridge,

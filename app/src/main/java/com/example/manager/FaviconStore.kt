@@ -22,8 +22,8 @@ import java.net.URI
 import java.security.MessageDigest
 
 object FaviconStore {
-    private const val MAX_MEMORY_BYTES = 8 * 1024 * 1024   // batas memori 8 MB
-    private const val MAX_PRIVATE_MEMORY_BYTES = 2 * 1024 * 1024 // batas memori khusus sesi privat (2 MB)
+    private const val MAX_MEMORY_BYTES = 8 * 1024 * 1024
+    private const val MAX_PRIVATE_MEMORY_BYTES = 2 * 1024 * 1024
     private const val SIZE_PX = 64
     private var dir: File? = null
 
@@ -58,7 +58,7 @@ object FaviconStore {
         } else {
             cache.put(host, scaled)
         }
-        // SECURITY FIX: Never persist incognito / private tab favicons to disk.
+        // Never persist private tab favicons to disk.
         if (!isPrivate) {
             fileFor(host)?.let { f -> f.outputStream().use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) } }
         }
@@ -88,16 +88,8 @@ object FaviconStore {
     }
 }
 
-/**
- * Pemetaan host ke logo brand resmi di app/src/main/res/drawable-nodpi/brand_*.png.
- * Saat file belum ditambahkan oleh pemilik proyek, otomatis fallback ke FaviconStore lalu ikon globe.
- */
+/** Maps known hosts to optional brand_* drawables, falling back to FaviconStore and a globe icon when absent. */
 object BrandIcons {
-    // Nama resource drawable-nodpi yang disiapkan untuk pemilik proyek:
-    // - app/src/main/res/drawable-nodpi/brand_google.png
-    // - app/src/main/res/drawable-nodpi/brand_youtube.png
-    // - app/src/main/res/drawable-nodpi/brand_wikipedia.png
-    // - app/src/main/res/drawable-nodpi/brand_github.png
     private val BRAND_DRAWABLE_NAMES = mapOf(
         "google.com" to "brand_google",
         "youtube.com" to "brand_youtube",
@@ -105,13 +97,8 @@ object BrandIcons {
         "github.com" to "brand_github"
     )
 
-    // Tahan referensi langsung R.drawable.brand_* sampai pemilik menambahkan file PNG resmi
-    private val MAP: Map<String, Int> = emptyMap(
-        // "google.com" to R.drawable.brand_google,
-        // "youtube.com" to R.drawable.brand_youtube,
-        // "wikipedia.org" to R.drawable.brand_wikipedia,
-        // "github.com" to R.drawable.brand_github
-    )
+    // Populated once brand_*.png drawables are added so the project compiles without them.
+    private val MAP: Map<String, Int> = emptyMap()
 
     fun resIdFor(host: String, context: Context? = null): Int? {
         val h = host.lowercase().removePrefix("www.")

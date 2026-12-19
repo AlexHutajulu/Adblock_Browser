@@ -8,7 +8,7 @@ object CosmeticFilterInjector {
 
     private const val TAG = "CosmeticFilter"
 
-    // Strictly scoped ad-only selectors — never includes generic classes like .floating-btn, .modal, or .popup
+    // Scoped strictly to ad selectors; excludes generic UI classes like .modal or .popup.
     private val SAFE_BUILT_IN_SELECTORS = listOf(
         "ins.adsbygoogle",
         "#google_ads_frame",
@@ -29,7 +29,6 @@ object CosmeticFilterInjector {
         "div[id*='adblock-warning']",
         "div[class*='adblock-notice']",
         ".fc-ab-root",
-        // Gambling / Judol explicit ad banners
         "div[class*='jackpot-banner']",
         "div[class*='casino-banner']",
         "div[class*='judi-banner']",
@@ -53,7 +52,6 @@ object CosmeticFilterInjector {
         ".container", "#container", ".content", "#content"
     )
 
-    // Forbidden substrings in cosmetic selectors that could hide legitimate UI elements or inject rules
     private val DANGEROUS_SELECTOR_TOKENS = listOf(
         "body", "html", "main", "header", "footer", "nav", "article", "section",
         "#app", "#root", "#main", "#content", ".content", ".container", ".wrapper",
@@ -102,8 +100,7 @@ object CosmeticFilterInjector {
         return !hasWeakAttributeSubstring(s)
     }
 
-    // Pola atribut hanya boleh jika nilainya tidak kosong, cukup spesifik, dan
-    // tidak mengandung kata komponen UI sah (banner, modal, popup, overlay, dll.).
+    // Attribute selectors require specific values that cannot match generic UI components.
     private fun hasWeakAttributeSubstring(s: String): Boolean {
         if (s.contains("[]")) return true
         for (blockMatch in ATTR_BLOCK_RE.findAll(s)) {
@@ -169,7 +166,6 @@ object CosmeticFilterInjector {
             }
         }
 
-        // Per-domain cosmetic selectors from AbpRuleEngine (now active in both BALANCED and AGGRESSIVE modes)
         rules?.ruleSet?.cosmetic?.selectorsFor(host)
             ?.asSequence()
             ?.filter { AbpRuleEngine.isSafeCosmeticSelector(it) }
@@ -179,8 +175,7 @@ object CosmeticFilterInjector {
 
         if (safeSelectors.isEmpty()) return
 
-        // Group selectors in small chunks of 25 so a single unsupported selector in WebView never invalidates the rest.
-        // Use stealth offscreen + zero-opacity instead of display:none so anti-adblock offsetHeight/display checks never trigger.
+        // Chunk selectors so one unsupported rule does not drop the rest, and hide offscreen to avoid display:none checks.
         val cssRules = safeSelectors.chunked(25).joinToString("\n") { chunk ->
             chunk.joinToString(", ") + " { opacity: 0 !important; pointer-events: none !important; max-height: 1px !important; max-width: 1px !important; overflow: hidden !important; position: absolute !important; left: -9999px !important; top: -9999px !important; z-index: -9999 !important; }"
         }

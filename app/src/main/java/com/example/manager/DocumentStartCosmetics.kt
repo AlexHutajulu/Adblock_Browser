@@ -46,13 +46,12 @@ object DocumentStartCosmetics {
     }
 
     fun buildCosmeticCssForHost(host: String): String {
-        // Filter kosmetik kini aktif di mode BALANCED (mewarisi mode Aggressive lama) dan AGGRESSIVE
         val clean = host.trim().lowercase().removePrefix("www.")
         if (clean.isNotEmpty() && com.yourbrowser.adblock.AdBlockWebViewClient.CRITICAL_BYPASS_DOMAINS.any { clean == it || clean.endsWith(".$it") }) {
             return ""
         }
         val rules = FilterListManager.getCachedRules() ?: return ""
-        // Filter DULU, baru batasi jumlah: selektor tidak aman tidak boleh memakan kuota.
+        // Filter before taking so unsafe selectors never consume the per-host quota.
         val selectors = rules.ruleSet.cosmetic.selectorsFor(clean)
             .asSequence()
             .filter { AbpRuleEngine.isSafeCosmeticSelector(it) }
@@ -62,7 +61,7 @@ object DocumentStartCosmetics {
 
         if (selectors.isEmpty()) return ""
 
-        // Satu aturan per selektor: satu selektor korup tidak merusak yang lain.
+        // Emit one rule per selector so a malformed rule cannot invalidate the others.
         return selectors.joinToString("\n") { sel ->
             "$sel { opacity: 0 !important; pointer-events: none !important; " +
                 "max-height: 1px !important; overflow: hidden !important; }"

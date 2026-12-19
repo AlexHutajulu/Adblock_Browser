@@ -4,15 +4,8 @@ import com.example.manager.AbpRuleEngine
 import java.util.Locale
 
 /**
- * Lapisan heuristik mandiri (tanpa ketergantungan pada daftar domain proyek lain).
- *
- * Aturan operasi:
- *  - Domain iklan pada [KNOWN_AD_ROOT_DOMAINS] hanya berisi domain induk jaringan iklan
- *    umum yang terdokumentasi publik (IAB/dokumentasi vendor).
- *  - Di mode Balance ([aggressive] = false), pola path hanya berlaku untuk
- *    request third-party bertipe SCRIPT atau SUBDOCUMENT.
- *  - Di mode Aggressive ([aggressive] = true), pola path juga berlaku untuk
- *    XMLHTTPREQUEST dan IMAGE third-party.
+ * First-party heuristic layer for known ad networks and gambling domains.
+ * Path checks apply to third-party scripts/subdocuments in Balanced mode, plus XHR/images in Aggressive mode.
  */
 object HeuristicsEngine {
 
@@ -171,9 +164,6 @@ object HeuristicsEngine {
         }
     }
 
-    /**
-     * Deteksi apakah URL (host, path, atau query) merupakan situs / pop-up judi online (Judol).
-     */
     fun isGamblingUrl(url: String): Boolean {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return false

@@ -1,25 +1,6 @@
-/**
- * Browser — Pustaka scriptlet (subset aman).
- *
- * Diinjeksikan di awal halaman (early script) oleh AdBlockWebViewClient,
- * SEBELUM pemanggilan per-aturan dari ScriptletEngine.kt
- * (window.__browserScriptlets['nama'](args...)).
- *
- * Subset yang diimplementasikan secara mandiri:
- *  - set-constant: kunci properti window ke nilai konstan.
- *  - abort-on-property-read / abort-on-property-write: lempar saat
- *    properti dibaca/ditulis (cara standar memutus skrip anti-adblock
- *    yang mengecek properti iklan).
- *  - prevent-setTimeout / prevent-setInterval: cegah timer yang
- *    callback-nya mengandung kata kunci (needle), atau yang delay-nya
- *    di bawah ambang — sesuai argumen aturan.
- *
- * Scriptlet di luar subset ini TIDAK dieksekusi oleh ScriptletEngine.kt,
- * jadi file ini tidak perlu mengimplementasikannya.
- *
- * Aman: tidak memakai eval, tidak membaca cookie/password, tidak
- * mengirim data ke mana pun. Guard ganda supaya injeksi berulang
- * tidak menumpuk wrapper timer.
+/*
+ * Safe scriptlet subset injected early by AdBlockWebViewClient before
+ * ScriptletEngine invokes window.__browserScriptlets[name](args...).
  */
 (function() {
     'use strict';
@@ -52,8 +33,6 @@
         return err;
     }
 
-    // set-constant: set-constant, <prop>, <value>
-    // Contoh: example.com##+js(set-constant, adsbygoogle, true)
     function setConstant(prop, value) {
         if (!prop) return;
         var val = parseValue(value);
@@ -65,7 +44,6 @@
         });
     }
 
-    // abort-on-property-read: abort-on-property-read, <prop>
     function abortOnPropertyRead(prop) {
         if (!prop) return;
         defineLocked(window, prop, {
@@ -76,7 +54,6 @@
         });
     }
 
-    // abort-on-property-write: abort-on-property-write, <prop>
     function abortOnPropertyWrite(prop) {
         if (!prop) return;
         var stored;
@@ -88,15 +65,7 @@
         });
     }
 
-    // prevent-setTimeout / prevent-setInterval: (needle, delay?)
-    // - Kalau needle kosong: tidak memblokir apa pun.
-    // - Kalau callback berupa string dan mengandung needle -> cegah.
-    // - Kalau callback berupa fungsi dan source-nya mengandung needle -> cegah.
-    // - Kalau argumen delay berupa angka dan delay < ambang -> cegah.
-    // Implementasi prevent-* yang benar membutuhkan needle per pemanggilan.
-    // Karena ScriptletEngine memanggil L['prevent-setTimeout'](needle, delay),
-    // fungsi di bawah ini langsung memasang wrapper sekali, dengan needle
-    // yang diberikan pada pemanggilan pertama untuk needle itu.
+    // Guarded per (kind, needle, delay) so repeated rule injections do not stack timer wrappers.
     var installedTimers = {};
     function preventTimer(kind, needle, delayArg) {
         if (!needle) return;

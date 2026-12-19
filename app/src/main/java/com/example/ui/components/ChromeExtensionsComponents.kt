@@ -91,7 +91,6 @@ fun ChromeExtensionsHubDialog(
     // 0 = Terpasang, 1 = + Tambah dari Luar (File / URL / Manifest), 2 = Buat / Edit Kode
     var selectedTab by remember { mutableIntStateOf(0) }
 
-    // Editor state
     var editingExtensionId by remember { mutableStateOf<String?>(null) }
     var extName by remember { mutableStateOf("") }
     var extVersion by remember { mutableStateOf("1.0.0") }
@@ -102,13 +101,11 @@ fun ChromeExtensionsHubDialog(
     var extMatchesText by remember { mutableStateOf("*") }
     var extRunAt by remember { mutableStateOf(ExtensionRunAt.DOCUMENT_END) }
 
-    // External URL & Raw Paste states
     var externalUrlInput by remember { mutableStateOf("") }
     var isDownloadingUrl by remember { mutableStateOf(false) }
     var rawPasteInput by remember { mutableStateOf("") }
     var rawPasteFileName by remember { mutableStateOf("custom_script.user.js") }
 
-    // Native Android Document Picker for importing .js, .user.js, .css, .json, .zip from outside
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -159,9 +156,20 @@ fun ChromeExtensionsHubDialog(
         selectedTab = 2
     }
 
+    val extHubTabs by viewModel.tabs.collectAsState()
+    val extHubAllowCapture by viewModel.allowScreenRecording.collectAsState()
+    val extHubSecurePolicy = if (extHubTabs.any { it.isPrivate } && !extHubAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+    } else {
+        androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = extHubSecurePolicy
+        )
     ) {
         Surface(
             modifier = Modifier
@@ -173,7 +181,6 @@ fun ChromeExtensionsHubDialog(
             tonalElevation = 4.dp
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -234,7 +241,6 @@ fun ChromeExtensionsHubDialog(
                     }
                 }
 
-                // Navigation Tabs
                 ScrollableTabRow(
                     selectedTabIndex = selectedTab,
                     edgePadding = 16.dp,
@@ -267,7 +273,6 @@ fun ChromeExtensionsHubDialog(
                     )
                 }
 
-                // Content Area
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -506,14 +511,12 @@ fun ChromeExtensionsHubDialog(
                         }
 
                         1 -> {
-                            // Tab 1: Add Custom Extension from Outside (File Picker, URL, or Raw Script/Manifest)
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                // Method 1: Local File Picker (.js, .user.js, .css, .json, .zip)
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -555,7 +558,6 @@ fun ChromeExtensionsHubDialog(
                                     }
                                 }
 
-                                // Method 2: Install from External URL (GreasyFork, GitHub Raw, Direct Link)
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -632,7 +634,6 @@ fun ChromeExtensionsHubDialog(
                                     }
                                 }
 
-                                // Method 3: Paste Userscript / Manifest / JSON directly + Backup Export
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -715,7 +716,6 @@ fun ChromeExtensionsHubDialog(
                         }
 
                         2 -> {
-                            // Tab 2: Full Custom Extension Code Builder (JS + CSS + Matches + RunAt)
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()

@@ -23,16 +23,13 @@ class HostPairPolicy(
             ?: return false
         val page = pageHost?.lowercase()?.trim('.')?.takeIf { it.isNotEmpty() }
 
-        // 1. First-party escape.
         if (page != null && isSameOrSubdomain(request, page)) return false
 
-        // 2. Allow pairs beat everything else below.
+        // Allow pairs take precedence over block pairs and host blocks.
         if (pairMatches(allowedPairs, request, page)) return false
 
-        // 3. Block pairs.
         if (pairMatches(blockedPairs, request, page)) return true
 
-        // 4. Plain host block, walking up subdomains.
         var candidate = request
         while (true) {
             if (candidate in blocked) return true

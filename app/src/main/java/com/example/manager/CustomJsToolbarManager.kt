@@ -69,7 +69,8 @@ object CustomJsToolbarManager {
     private const val TAG = "CustomJsToolbarManager"
     private const val PREFS_NAME = "custom_js_toolbar_prefs"
     private const val KEY_SCRIPTS_JSON = "custom_js_scripts_v1"
-    private const val KEY_SCRIPTS_HMAC = "custom_js_scripts_hmac_v1"
+    private const val KEY_SCRIPTS_PQ_SIG = "custom_js_scripts_pq_sig_v1"
+    private const val PQ_SIG_DOMAIN = "alex-custom-js-store-v1"
     private const val KEY_SEEDED_DEFAULT = "seeded_default_templates_v1"
     private const val KEY_TEMPLATES_DEFAULT_OFF_V2 = "templates_default_off_v2"
     private const val KEY_SHORTCUTS_DEFAULT_OFF_V2 = "shortcuts_default_off_v2"
@@ -401,49 +402,56 @@ object CustomJsToolbarManager {
             return TEMPLATE_GALLERY
         }
 
-        // HMAC-SHA256 integrity check against offline tampering
-        var isTampered = false
-        if (com.example.security.KeystoreCrypto.isKeystoreAvailable()) {
-            val storedMac = prefs.getString(KEY_SCRIPTS_HMAC, null)
-            val rawBytes = rawJson.toByteArray(Charsets.UTF_8)
-            if (storedMac != null) {
-                if (!com.example.security.KeystoreCrypto.verifyIntegrityMac(rawBytes, storedMac, context)) {
-                    Log.e(TAG, "CUSTOM SCRIPT INTEGRITY VIOLATION: HMAC verification failed! Scripts may have been tampered with.")
-                    isTampered = true
-                }
-            } else {
-                val computedMac = com.example.security.KeystoreCrypto.computeIntegrityMac(rawBytes, context)
-                prefs.edit().putString(KEY_SCRIPTS_HMAC, computedMac).apply()
+        val builtInById = TEMPLATE_GALLERY.associateBy { it.id }
+        val storedSig = prefs.getString(KEY_SCRIPTS_PQ_SIG, null)?.trim().orEmpty()
+        val enforcePqSigning = SettingsManager(context).pqScriptSigningEnforced
+        var signatureTampered = false
+        if (storedSig.isNotEmpty()) {
+            val valid = com.example.crypto.QuantumKeyVault.verifyPayload(
+                context = context,
+                payload = rawJson.toByteArray(Charsets.UTF_8),
+                signatureBase64 = storedSig,
+                domain = PQ_SIG_DOMAIN
+            )
+            if (!valid && enforcePqSigning) {
+                signatureTampered = true
+                SecurityLogger.logTamperDetected(
+                    "CustomJsToolbarMgr",
+                    "Custom JS store ML-DSA-87+Ed25519 signature verification failed; disabling untrusted scripts"
+                )
             }
+        } else if (enforcePqSigning) {
+            // Fail closed: missing/stripped detached PQ signature must NEVER auto-sign untrusted JSON.
+            signatureTampered = true
+            SecurityLogger.logTamperDetected(
+                "CustomJsToolbarMgr",
+                "Custom JS store missing ML-DSA-87+Ed25519 signature; disabling untrusted scripts"
+            )
         }
 
-        val builtInById = TEMPLATE_GALLERY.associateBy { it.id }
         var parsed = parseScriptsFromJson(rawJson)
             .filter { it.id != "tpl_fullscreen_kiwi_pro" }
             .map { script ->
                 val latestTpl = builtInById[script.id]
-                if (latestTpl != null && script.isBuiltInTemplate) {
-                    script.copy(jsCode = latestTpl.jsCode)
-                } else {
-                    script
-                }
-            }
-
-        if (isTampered) {
-            // Safety containment: disable and prevent auto-run for all custom scripts if storage was modified out-of-band
-            parsed = parsed.map { script ->
-                if (!script.isBuiltInTemplate) {
+                if (latestTpl != null) {
+                    script.copy(
+                        jsCode = latestTpl.jsCode,
+                        isBuiltInTemplate = true,
+                        isEnabled = if (signatureTampered) false else script.isEnabled,
+                        autoRunMode = if (signatureTampered) JsAutoRunMode.MANUAL_ONLY else script.autoRunMode
+                    )
+                } else if (signatureTampered) {
                     script.copy(isEnabled = false, autoRunMode = JsAutoRunMode.MANUAL_ONLY)
                 } else {
                     script
                 }
             }
-        }
-
         if (!prefs.getBoolean(KEY_TEMPLATES_DEFAULT_OFF_V2, false)) {
             parsed = parsed.map { if (it.isBuiltInTemplate) it.copy(isEnabled = false) else it }
-            saveScripts(context, parsed)
-            prefs.edit().putBoolean(KEY_TEMPLATES_DEFAULT_OFF_V2, true).apply()
+            if (!signatureTampered) {
+                saveScripts(context, parsed)
+                prefs.edit().putBoolean(KEY_TEMPLATES_DEFAULT_OFF_V2, true).apply()
+            }
         }
         if (parsed.isEmpty()) return TEMPLATE_GALLERY
 
@@ -451,7 +459,9 @@ object CustomJsToolbarManager {
         val missingBuiltIns = TEMPLATE_GALLERY.filter { it.id !in existingIds }
         return if (missingBuiltIns.isNotEmpty()) {
             val merged = missingBuiltIns + parsed
-            saveScripts(context, merged)
+            if (!signatureTampered) {
+                saveScripts(context, merged)
+            }
             merged
         } else {
             parsed
@@ -461,18 +471,66 @@ object CustomJsToolbarManager {
     fun saveScripts(context: Context, scripts: List<CustomToolbarScript>) {
         val prefs = EncryptedPreferencesManager.getPreferences(context)
         val json = serializeScriptsToJson(scripts)
+        val pqSig = try {
+            com.example.crypto.QuantumKeyVault.signPayload(
+                context = context,
+                payload = json.toByteArray(Charsets.UTF_8),
+                domain = PQ_SIG_DOMAIN
+            )
+        } catch (_: Throwable) {
+            null
+        }
         val editor = prefs.edit()
             .putString(KEY_SCRIPTS_JSON, json)
             .putBoolean(KEY_SEEDED_DEFAULT, true)
-
-        if (com.example.security.KeystoreCrypto.isKeystoreAvailable()) {
-            val mac = com.example.security.KeystoreCrypto.computeIntegrityMac(
-                json.toByteArray(Charsets.UTF_8),
-                context
-            )
-            editor.putString(KEY_SCRIPTS_HMAC, mac)
+        if (!pqSig.isNullOrBlank()) {
+            editor.putString(KEY_SCRIPTS_PQ_SIG, pqSig)
         }
         editor.apply()
+    }
+
+    internal fun prepareRotatedSignature(
+        prefs: android.content.SharedPreferences,
+        oldSigPublicKey: com.example.crypto.PostQuantumCryptoEngine.HybridSigningPublicKey,
+        newSigPrivateKey: com.example.crypto.PostQuantumCryptoEngine.HybridSigningPrivateKey
+    ): Pair<String, String>? {
+        val raw = prefs.getString(KEY_SCRIPTS_JSON, null) ?: return null
+        val oldSigB64 = prefs.getString(KEY_SCRIPTS_PQ_SIG, null)?.trim().orEmpty()
+        if (raw.isBlank() || oldSigB64.isEmpty()) return null
+        val payload = raw.toByteArray(Charsets.UTF_8)
+        val domainBytes = PQ_SIG_DOMAIN.toByteArray(Charsets.UTF_8)
+        val verified = try {
+            val oldSig = com.example.crypto.PostQuantumCryptoEngine.HybridSignature.decode(
+                android.util.Base64.decode(oldSigB64, android.util.Base64.NO_WRAP)
+            )
+            com.example.crypto.PostQuantumCryptoEngine.hybridVerify(
+                publicKey = oldSigPublicKey,
+                message = payload,
+                signature = oldSig,
+                domainContext = domainBytes
+            )
+        } catch (_: Throwable) {
+            false
+        }
+        if (!verified) return null
+        val newSig = com.example.crypto.PostQuantumCryptoEngine.hybridSign(
+            privateKey = newSigPrivateKey,
+            message = payload,
+            domainContext = domainBytes
+        )
+        return KEY_SCRIPTS_PQ_SIG to android.util.Base64.encodeToString(newSig.encode(), android.util.Base64.NO_WRAP)
+    }
+
+    internal fun resignPersistedScripts(context: Context) {
+        val prefs = EncryptedPreferencesManager.getPreferences(context)
+        val raw = prefs.getString(KEY_SCRIPTS_JSON, null) ?: return
+        if (raw.isBlank()) return
+        val newSig = com.example.crypto.QuantumKeyVault.signPayload(
+            context = context,
+            payload = raw.toByteArray(Charsets.UTF_8),
+            domain = PQ_SIG_DOMAIN
+        )
+        prefs.edit().putString(KEY_SCRIPTS_PQ_SIG, newSig).apply()
     }
 
     fun serializeScriptsToJson(scripts: List<CustomToolbarScript>): String {
@@ -540,6 +598,24 @@ object CustomJsToolbarManager {
         }
     }
 
+    fun parseImportedScriptsFromJson(jsonStr: String): List<CustomToolbarScript> {
+        val builtInIds = TEMPLATE_GALLERY.map { it.id }.toSet()
+        return parseScriptsFromJson(jsonStr).map { script ->
+            val safeId = if (script.id in builtInIds || script.id.isBlank()) {
+                "imported_${UUID.randomUUID()}"
+            } else {
+                script.id
+            }
+            // Imported scripts default to disabled manual-only and can never impersonate built-in templates.
+            script.copy(
+                id = safeId,
+                autoRunMode = JsAutoRunMode.MANUAL_ONLY,
+                isEnabled = false,
+                isBuiltInTemplate = false
+            )
+        }
+    }
+
     fun executeScriptInWebView(
         webView: WebView?,
         script: CustomToolbarScript,
@@ -547,6 +623,11 @@ object CustomJsToolbarManager {
     ) {
         if (webView == null) {
             onResult?.invoke("Buka halaman web terlebih dahulu untuk menjalankan '${script.name}'")
+            return
+        }
+        val currentUrl = webView.url
+        if (!script.isBuiltInTemplate && SecurityGuardEngine.isCriticalProtectedHost(currentUrl)) {
+            onResult?.invoke("Diblokir demi keamanan: Script kustom tidak diizinkan pada situs perbankan/autentikasi.")
             return
         }
         executeRawJsInWebView(webView, script.jsCode, script.name, onResult)
@@ -563,14 +644,17 @@ object CustomJsToolbarManager {
             return
         }
 
-        val encoded = Base64.encodeToString(rawJsCode.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        // Inject directly inside an isolated IIFE without invoking mutable window.atob or new Function.
+        val sanitizedCode = rawJsCode
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
         val quotedLabel = JSONObject.quote("[CustomJS:$scriptLabel]")
         val safeWrapper = """
             (function() {
                 try {
-                    var decoded = decodeURIComponent(escape(window.atob('$encoded')));
-                    var fn = new Function('return (function(){ ' + decoded + ' })();');
-                    var res = fn();
+                    var res = (function() {
+                        $sanitizedCode
+                    })();
                     return res !== undefined && res !== null ? String(res) : 'OK';
                 } catch (err) {
                     console.error($quotedLabel, err);

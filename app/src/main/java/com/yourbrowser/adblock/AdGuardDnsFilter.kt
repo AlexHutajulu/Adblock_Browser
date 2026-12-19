@@ -7,50 +7,49 @@ import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Lapisan pemeriksaan DNS AdGuard menggunakan DNS-over-HTTPS (RFC 8484) via OkHttp.
- *
- * Endpoint AdGuard Ad-blocking DNS:
- *   https://dns.adguard-dns.com/dns-query
- *   Bootstrap IP: 94.140.14.14, 94.140.15.15
- *
- * AdGuard DNS mengembalikan 0.0.0.0 atau :: untuk domain iklan/pelacak yang
- * diblokir. Kelas ini:
- *   1. TIDAK pernah mem-block thread shouldInterceptRequest secara sinkron bila
- *      belum ada di cache (menghindari freeze WebView).
- *   2. Jika domain belum ada di cache, resolusi dijalankan di background pool
- *      dan hasilnya disimpan di LruCache; request berikutnya ke host yang sama
- *      langsung terblokir dalam O(1).
- *   3. Menyediakan [checkBlocking] untuk pengujian/warmup sinkron dengan batas
- *      waktu ketat.
+ * Non-blocking AdGuard DNS-over-HTTPS filter backed by an LRU cache.
+ * Uncached hosts fail open on the first request and prefetch in the background to avoid blocking WebView.
  */
 object AdGuardDnsFilter {
 
     private const val DOH_URL = "https://dns.adguard-dns.com/dns-query"
     private const val CACHE_SIZE = 4096
+    private const val MAX_INFLIGHT_LOOKUPS = 64
+    private const val MAX_HOST_LENGTH = 253
 
     private val enabled = AtomicBoolean(true)
 
-    // Nilai cache: true = diblokir oleh AdGuard DNS (sinkhole 0.0.0.0 / ::), false = diizinkan.
+    // Cached verdict: true when AdGuard DNS returns a sinkhole address (0.0.0.0 / ::), false when allowed.
     private val verdictCache = LruCache<String, Boolean>(CACHE_SIZE)
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
-    private val lookupExecutor = Executors.newFixedThreadPool(4) { runnable ->
-        Thread(runnable, "AlexBrowser-AdGuardDoH").apply { isDaemon = true }
-    }
+    private val lookupExecutor = ThreadPoolExecutor(
+        2,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(MAX_INFLIGHT_LOOKUPS),
+        { runnable -> Thread(runnable, "AlexBrowser-AdGuardDoH").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    ).apply { allowCoreThreadTimeOut(true) }
 
     private val dohResolver: DnsOverHttps by lazy {
-        val bootstrapClient = OkHttpClient.Builder()
-            .connectTimeout(1500, TimeUnit.MILLISECONDS)
-            .readTimeout(1500, TimeUnit.MILLISECONDS)
-            .callTimeout(2000, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
+        val bootstrapClient = com.example.crypto.QuantumTlsHardening.applyHardenedTls(
+            OkHttpClient.Builder()
+                .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                .readTimeout(1500, TimeUnit.MILLISECONDS)
+                .callTimeout(2000, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false),
+            forceStrictTls13 = true
+        ).build()
 
         DnsOverHttps.Builder()
             .client(bootstrapClient)
@@ -93,13 +92,7 @@ object AdGuardDnsFilter {
         return synchronized(verdictCache) { verdictCache.get(host) }
     }
 
-    /**
-     * Dipanggil dari jalur panas shouldInterceptRequest:
-     * - Bila host sudah ada di cache -> kembalikan hasil langsung (non-blocking).
-     * - Bila belum ada di cache -> jadwalkan query DoH di background dan
-     *   kembalikan `false` (fail-open pada request pertama agar WebView tidak
-     *   tersendat).
-     */
+    /** Returns the cached verdict or schedules a background DoH lookup and fails open. */
     fun isBlockedCached(rawHost: String): Boolean {
         if (!enabled.get()) return false
         val host = SiteDomainPolicy.normalizeHost(rawHost)
@@ -115,30 +108,32 @@ object AdGuardDnsFilter {
     fun prefetch(rawHost: String) {
         if (!enabled.get()) return
         val host = SiteDomainPolicy.normalizeHost(rawHost)
-        if (host.isEmpty() || isLocalOrLiteral(host)) return
+        if (host.isEmpty() || host.length > MAX_HOST_LENGTH || isLocalOrLiteral(host)) return
         synchronized(verdictCache) {
             if (verdictCache.get(host) != null) return
         }
+        if (inFlight.size >= MAX_INFLIGHT_LOOKUPS) return
         if (!inFlight.add(host)) return
 
-        lookupExecutor.execute {
-            try {
-                val blocked = queryAdGuardDoH(host)
-                if (blocked != null) {
-                    synchronized(verdictCache) {
-                        verdictCache.put(host, blocked)
+        try {
+            lookupExecutor.execute {
+                try {
+                    val blocked = queryAdGuardDoH(host)
+                    if (blocked != null) {
+                        synchronized(verdictCache) {
+                            verdictCache.put(host, blocked)
+                        }
                     }
+                } finally {
+                    inFlight.remove(host)
                 }
-            } finally {
-                inFlight.remove(host)
             }
+        } catch (_: RejectedExecutionException) {
+            inFlight.remove(host)
         }
     }
 
-    /**
-     * Query sinkron (untuk pengujian atau pre-check); mengembalikan `true` jika
-     * AdGuard DNS memetakan host ke alamat sinkhole (0.0.0.0 / :: / 127.0.0.1).
-     */
+    /** Runs a synchronous DoH lookup and returns true if AdGuard DNS maps the host to a sinkhole address. */
     fun checkBlocking(rawHost: String): Boolean {
         if (!enabled.get()) return false
         val host = SiteDomainPolicy.normalizeHost(rawHost)
@@ -163,11 +158,10 @@ object AdGuardDnsFilter {
                 addresses.any { addr -> isSinkholeAddress(addr) }
             }
         } catch (_: UnknownHostException) {
-            // NXDOMAIN pada AdGuard DNS untuk domain iklan atau domain tidak ada;
-            // simpan false agar tidak memicu false-positive pada domain typo.
+            // Cache NXDOMAIN as allowed to avoid false positives on mistyped domains.
             false
         } catch (_: Exception) {
-            // Timeout / offline -> jangan simpan ke cache supaya dicoba lagi nanti.
+            // Leave transient network errors uncached so later requests can retry.
             null
         }
     }

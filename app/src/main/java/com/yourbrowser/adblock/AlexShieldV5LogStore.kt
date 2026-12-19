@@ -31,9 +31,10 @@ object AlexShieldV5LogStore {
     val logs: StateFlow<List<AlexShieldBlockedLog>> = _logs.asStateFlow()
 
     fun add(reason: String, url: String, isPrivate: Boolean) {
-        if (isPrivate) return // Patuhi aturan T2: Jangan pernah log tab private!
+        // Never record blocked URLs from private tabs.
+        if (isPrivate) return
 
-        val sanitizedUrl = url.substringBefore('?').take(120) // Potong URL panjang agar hemat RAM
+        val sanitizedUrl = url.substringBefore('?').take(120)
         val entry = "[$reason] $sanitizedUrl"
 
         logQueue.addFirst(entry)
@@ -61,11 +62,10 @@ object AlexShieldV5LogStore {
         reason: String,
         isPrivateTab: Boolean = false
     ) {
-        // Solusi T2: JANGAN PERNAH menyimpan riwayat URL yang diblokir dari tab Private/Incognito
+        // Never persist blocked URL history from private tabs.
         if (isPrivateTab) return
         if (blockedUrl.isBlank()) return
 
-        // Simpan ke queue string ringan tanpa alokasi list baru
         add(reason = reason, url = blockedUrl, isPrivate = false)
 
         val sanitizedBlockedUrl = blockedUrl.substringBefore('?').take(120)

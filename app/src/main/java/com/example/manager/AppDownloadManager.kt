@@ -115,24 +115,40 @@ class AppDownloadManager(
         return cleanCurrent == cleanInitial || cleanCurrent.endsWith(".$cleanInitial")
     }
 
-    private val safeDownloadHttpClient: okhttp3.OkHttpClient by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .dns(FilterListManager.SAFE_PUBLIC_DNS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+    private val balancedDownloadHttpClient: okhttp3.OkHttpClient by lazy {
+        com.example.crypto.QuantumTlsHardening.applyHardenedTls(
+            okhttp3.OkHttpClient.Builder()
+                .dns(FilterListManager.SAFE_PUBLIC_DNS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS),
+            forceStrictTls13 = false
+        ).build()
+    }
+
+    private val strictTls13DownloadHttpClient: okhttp3.OkHttpClient by lazy {
+        balancedDownloadHttpClient.newBuilder()
+            .connectionSpecs(listOf(com.example.crypto.QuantumTlsHardening.STRICT_POST_QUANTUM_TLS13_SPEC))
             .build()
     }
+
+    private val safeDownloadHttpClient: okhttp3.OkHttpClient
+        get() = if (com.example.crypto.QuantumTlsHardening.isStrictTls13Mode()) {
+            strictTls13DownloadHttpClient
+        } else {
+            balancedDownloadHttpClient
+        }
 
     private fun openSafeResponse(
         initialUrl: String,
         userAgent: String,
         isIncognito: Boolean = false,
         rangeHeader: String? = null,
-        maxRedirects: Int = 5
+        maxRedirects: Int = 5,
+        cookieScopeHost: String? = null
     ): okhttp3.Response {
-        val initialHost = try {
+        val initialHost = cookieScopeHost ?: try {
             URL(initialUrl.trim()).host ?: ""
         } catch (_: Exception) {
             ""
@@ -207,7 +223,6 @@ class AppDownloadManager(
         val downloadsDir = resolveWritableDownloadsDir()
         val sanitizedName = sanitizeFileName(fileName)
         
-        // Find a unique file name if it already exists to avoid corrupting previous downloads
         var finalFile = File(downloadsDir, sanitizedName)
         var finalName = sanitizedName
         if (finalFile.exists()) {
@@ -221,7 +236,6 @@ class AppDownloadManager(
             }
         }
 
-        // Canonical directory traversal guard with strict separator check
         if (!isPathWithinDirectory(finalFile, downloadsDir)) {
             return false
         }
@@ -273,13 +287,11 @@ class AppDownloadManager(
                 throw SecurityException("Blocked unsafe download URL scheme or private network target")
             }
             
-            // Canonical directory traversal guard with strict separator check
             val parentDir = destFile.parentFile ?: resolveWritableDownloadsDir()
             if (!isPathWithinDirectory(destFile, parentDir)) {
                 throw SecurityException("Path traversal attempt detected in download target")
             }
 
-            // Support data: URI downloads (e.g. Base64 images saved from WebView) with strict size cap
             if (url.startsWith("data:", ignoreCase = true)) {
                 if (url.length > MAX_DATA_URI_LENGTH) {
                     throw SecurityException("Data URI exceeds maximum safe length (${MAX_DATA_URI_LENGTH / (1024 * 1024)} MB)")
@@ -336,13 +348,25 @@ class AppDownloadManager(
                 return
             }
 
-            // Establish target metadata of source URL using quick Range check with safe redirect validation
+            // Pin cookie scope once from the original unredirected URL so cross-origin redirects never re-anchor cookies.
+            val originalCookieScopeHost = try {
+                URL(url.trim()).host ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+            // Probe size and Range support with a 1-byte Range request before choosing segmented vs sequential download.
             var testResponse: okhttp3.Response? = null
             var supportsRange = false
             var totalSize = -1L
             var resolvedTargetUrl = url
             try {
-                testResponse = openSafeResponse(url, userAgent, isIncognito = isIncognito, rangeHeader = "bytes=0-0")
+                testResponse = openSafeResponse(
+                    initialUrl = url,
+                    userAgent = userAgent,
+                    isIncognito = isIncognito,
+                    rangeHeader = "bytes=0-0",
+                    cookieScopeHost = originalCookieScopeHost
+                )
                 resolvedTargetUrl = testResponse.request.url.toString()
                 val responseCode = testResponse.code
                 supportsRange = (responseCode == HttpURLConnection.HTTP_PARTIAL)
@@ -356,14 +380,13 @@ class AppDownloadManager(
                 try { testResponse?.close() } catch (_: Exception) {}
             }
 
-            // Safe Scoped-Storage/Low-Storage Check
             val usableSpace = parentDir.usableSpace
-            if (totalSize > 0 && usableSpace > 0 && usableSpace < totalSize + (10 * 1024 * 1024)) { // check space with 10MB safety margin
+            if (totalSize > 0 && usableSpace > 0 && usableSpace < totalSize + (10 * 1024 * 1024)) {
                 throw Exception("Insufficient storage space. Need ${formatSize(totalSize)} but only ${formatSize(usableSpace)} is available.")
             }
 
             val segmentCount = 4
-            if (supportsRange && totalSize > 1024 * 1024) {  // Segmented multi-part parallel download for sizes > 1 MB
+            if (supportsRange && totalSize > 1024 * 1024) {
                 val segmentSize = totalSize / segmentCount
                 
                 _activeDownloads.update { 
@@ -405,13 +428,21 @@ class AppDownloadManager(
                             val startBytes = segmentSize * i
                             val endBytes = if (i == segmentCount - 1) totalSize - 1 else (segmentSize * (i + 1)) - 1
                             launch(Dispatchers.IO) {
-                                downloadSegmentPart(resolvedTargetUrl, userAgent, isIncognito, destFile, i, startBytes, endBytes)
+                                downloadSegmentPart(
+                                    resolvedTargetUrl,
+                                    userAgent,
+                                    isIncognito,
+                                    destFile,
+                                    i,
+                                    startBytes,
+                                    endBytes,
+                                    cookieScopeHost = originalCookieScopeHost
+                                )
                             }
                         }
                     }
                     progressJob.cancel()
 
-                    // Ensure all parts downloaded successfully matching total count
                     val finalDownloaded = (0 until segmentCount).sumOf { i ->
                         File(destFile.absolutePath + ".part$i").let { if (it.exists()) it.length() else 0L }
                     }
@@ -445,7 +476,6 @@ class AppDownloadManager(
                 }
 
             } else {
-                // Sequential fallback downloading
                 var response: okhttp3.Response? = null
                 var inputStream: InputStream? = null
                 var randomAccessFile: RandomAccessFile? = null
@@ -459,7 +489,13 @@ class AppDownloadManager(
                     } else {
                         null
                     }
-                    response = openSafeResponse(resolvedTargetUrl, userAgent, isIncognito = isIncognito, rangeHeader = rangeHeader)
+                    response = openSafeResponse(
+                        initialUrl = resolvedTargetUrl,
+                        userAgent = userAgent,
+                        isIncognito = isIncognito,
+                        rangeHeader = rangeHeader,
+                        cookieScopeHost = originalCookieScopeHost
+                    )
 
                     val seqResponseCode = response.code
                     val isPartial = seqResponseCode == HttpURLConnection.HTTP_PARTIAL
@@ -576,7 +612,8 @@ class AppDownloadManager(
         destFile: File,
         partIndex: Int,
         startBytes: Long,
-        endBytes: Long
+        endBytes: Long,
+        cookieScopeHost: String? = null
     ) {
         val partFile = File(destFile.absolutePath + ".part$partIndex")
         val currentLength = if (partFile.exists()) partFile.length() else 0L
@@ -595,7 +632,8 @@ class AppDownloadManager(
                 initialUrl = url,
                 userAgent = userAgent,
                 isIncognito = isIncognito,
-                rangeHeader = "bytes=$actualStartBytes-$endBytes"
+                rangeHeader = "bytes=$actualStartBytes-$endBytes",
+                cookieScopeHost = cookieScopeHost
             )
 
             val responseCode = response.code
@@ -676,12 +714,18 @@ class AppDownloadManager(
     }
 
     fun clearIncognitoEntries() {
+        val incognitoEntries = _activeDownloads.value.values.filter { it.isIncognito }
+        incognitoEntries.forEach { entry ->
+            try { entry.job?.cancel() } catch (_: Exception) {}
+            try { notificationManager.cancel(entry.id.hashCode()) } catch (_: Exception) {}
+        }
         _activeDownloads.update { current ->
-            current.filterValues { !it.isIncognito || it.status == "DOWNLOADING" }
+            current.filterValues { !it.isIncognito }
         }
     }
 
     private fun saveToDb(download: ActiveDownload) {
+        if (download.isIncognito) return
         scope.launch {
             repository.insertOrUpdate(
                 DownloadItem(
@@ -703,9 +747,14 @@ class AppDownloadManager(
 
     private fun updateNotification(download: ActiveDownload) {
         try {
+            val notifTitle = if (download.isIncognito) "Private download" else download.fileName
             val builder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle(download.fileName)
+                .setContentTitle(notifTitle)
+                .setVisibility(
+                    if (download.isIncognito) NotificationCompat.VISIBILITY_PRIVATE
+                    else NotificationCompat.VISIBILITY_PUBLIC
+                )
                 .setOnlyAlertOnce(true)
                 .setOngoing(download.status == "DOWNLOADING")
 
@@ -755,7 +804,8 @@ class AppDownloadManager(
     fun sanitizeFileName(name: String): String = Companion.sanitizeFileName(name)
 
     companion object {
-        internal const val MAX_DATA_URI_LENGTH = 10 * 1024 * 1024 // 10 MB max character length for data: URIs (prevents OOM heap spikes)
+        // Cap data: URI length at 10 MB to prevent OOM spikes during base64 decoding.
+        internal const val MAX_DATA_URI_LENGTH = 10 * 1024 * 1024
         private val BIDI_OVERRIDE_REGEX = Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]")
         private val UNSAFE_FILENAME_CHARS_REGEX = Regex("[\\\\/:*?\"<>|\\x00-\\x1F\\x7F]")
         private val MULTI_DOT_REGEX = Regex("\\.\\.+")
@@ -775,7 +825,6 @@ class AppDownloadManager(
                 val host = parsed.host.lowercase().removeSurrounding("[", "]").trimEnd('.')
                 if (host.isBlank()) return false
 
-                // Delegate to unified address validator (only checks IPv6 fc/fd prefixes on actual IPv6 literals)
                 if (SecurityGuardEngine.isLocalOrPrivateAddress(host)) {
                     return false
                 }

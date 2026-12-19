@@ -44,8 +44,9 @@ import com.example.ui.components.SettingsRangeSliderRow
 import com.example.ui.components.SettingsSection
 import com.example.ui.components.SettingsSliderRow
 import com.example.ui.components.SettingsSwitchRow
+import com.example.ui.theme.AdBlockRadius
 import com.example.ui.theme.LiquidGlassRadioButton
-import com.example.ui.theme.interactiveLiquidGlass
+import com.example.ui.theme.WindowLayoutProfile
 import com.example.ui.viewmodel.BrowserViewModel
 
 enum class SettingsCategory(val titleRes: Int, val icon: ImageVector) {
@@ -94,6 +95,14 @@ fun SettingsScreen(
     val httpsOnlyMode by viewModel.httpsOnlyMode.collectAsState()
     val phishingProtectionEnabled by viewModel.phishingProtectionEnabled.collectAsState()
     val blockCameraMicStrict by viewModel.blockCameraMicStrict.collectAsState()
+    val quantumPosture by viewModel.quantumPosture.collectAsState()
+    val strictQuantumTlsEnabled by viewModel.strictQuantumTlsEnabled.collectAsState()
+    val pqScriptSigningEnforced by viewModel.pqScriptSigningEnforced.collectAsState()
+    val isQuantumActionRunning by viewModel.isQuantumActionRunning.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshQuantumPosture()
+    }
 
     var selectedCategory by remember { mutableStateOf(SettingsCategory.FEATURES) }
     var showThemeDialog by remember { mutableStateOf(false) }
@@ -284,7 +293,6 @@ fun SettingsScreen(
 
     @Composable
     fun renderFeaturesSection() {
-        // 1. AdBlock & Kontrol Konten
         SettingsSection(title = stringResource(R.string.settings_section_adblock)) {
             SettingsNavRow(
                 title = stringResource(R.string.pref_adblock_title),
@@ -348,7 +356,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 2. Perisai Privasi & Jaringan
         SettingsSection(title = stringResource(R.string.settings_section_privacy)) {
             SettingsNavRow(
                 title = stringResource(R.string.pref_privacy_shield_title),
@@ -378,7 +385,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 3. Media, Akselerasi & DevTools
         SettingsSection(title = stringResource(R.string.settings_section_advanced)) {
             SettingsSwitchRow(
                 title = stringResource(R.string.pref_background_playback_title),
@@ -422,7 +428,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 4. Dolby Atmos & Vision
         val dolbyAtmosEnabled by viewModel.dolbyAtmosEnabled.collectAsState()
         val dolbyAtmosProfile by viewModel.dolbyAtmosProfile.collectAsState()
         val dolbyVisionEnabled by viewModel.dolbyVisionEnabled.collectAsState()
@@ -477,7 +482,6 @@ fun SettingsScreen(
     fun renderGeneralSection() {
         val dbEncryptionStatus by com.example.data.AppDatabase.encryptionStatusFlow.collectAsState()
 
-        // 1. Pencarian & Bahasa
         SettingsSection(title = stringResource(R.string.category_general)) {
             SettingsNavRow(
                 title = stringResource(R.string.pref_search_engine_title),
@@ -498,7 +502,6 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 2. Izin Situs & Keamanan Navigasi
         SettingsSection(title = stringResource(R.string.category_security)) {
             SettingsNavRow(
                 title = stringResource(R.string.pref_site_permissions_title),
@@ -542,7 +545,170 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 3. Pembersihan & Data
+        val keystoreStatusText = when {
+            quantumPosture.isStrongBoxBacked -> stringResource(R.string.quantum_keystore_strongbox)
+            quantumPosture.isPersistentKeystore -> stringResource(R.string.quantum_keystore_tee)
+            else -> stringResource(R.string.quantum_keystore_volatile)
+        }
+        val webViewTlsText = when (quantumPosture.webViewPqTlsInfo.support) {
+            com.example.crypto.QuantumTlsHardening.WebViewPqTlsSupport.X25519_MLKEM768_ACTIVE ->
+                stringResource(
+                    R.string.quantum_webview_tls_mlkem,
+                    quantumPosture.webViewPqTlsInfo.chromiumMajorVersion ?: 0
+                )
+            com.example.crypto.QuantumTlsHardening.WebViewPqTlsSupport.X25519_KYBER768_ACTIVE ->
+                stringResource(
+                    R.string.quantum_webview_tls_kyber,
+                    quantumPosture.webViewPqTlsInfo.chromiumMajorVersion ?: 0
+                )
+            com.example.crypto.QuantumTlsHardening.WebViewPqTlsSupport.CLASSICAL_TLS13_ONLY ->
+                stringResource(R.string.quantum_webview_tls_classical)
+            com.example.crypto.QuantumTlsHardening.WebViewPqTlsSupport.UNKNOWN ->
+                stringResource(R.string.quantum_webview_tls_unknown)
+        }
+        val auditChainText = if (quantumPosture.auditChainValid) {
+            stringResource(R.string.quantum_audit_chain_ok, quantumPosture.auditChainLength)
+        } else {
+            stringResource(R.string.quantum_audit_chain_broken)
+        }
+        val selfTestBadge = when (quantumPosture.lastSelfTestPassed) {
+            true -> stringResource(R.string.quantum_status_badge_verified, quantumPosture.lastSelfTestDurationMs)
+            false -> stringResource(R.string.quantum_status_badge_failed)
+            null -> null
+        }
+
+        SettingsSection(title = stringResource(R.string.settings_section_quantum_crypto)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.VerifiedUser,
+                    contentDescription = null,
+                    tint = if (quantumPosture.isInitialized && quantumPosture.auditChainValid) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    },
+                    modifier = Modifier.size(24.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (quantumPosture.isInitialized) {
+                            stringResource(R.string.quantum_status_active_title)
+                        } else {
+                            stringResource(R.string.quantum_status_init_title)
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.quantum_suite_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = keystoreStatusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = webViewTlsText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = auditChainText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (quantumPosture.auditChainValid) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
+                    if (quantumPosture.publicKeyFingerprint.isNotBlank()) {
+                        Text(
+                            text = stringResource(
+                                R.string.quantum_key_epoch_fp,
+                                quantumPosture.keyEpoch,
+                                quantumPosture.publicKeyFingerprint
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            SettingsDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.quantum_strict_tls_title),
+                subtitle = stringResource(R.string.quantum_strict_tls_summary),
+                icon = Icons.Outlined.EnhancedEncryption,
+                checked = strictQuantumTlsEnabled,
+                onCheckedChange = { viewModel.setStrictQuantumTlsEnabled(it) }
+            )
+            SettingsDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.quantum_script_signing_title),
+                subtitle = stringResource(R.string.quantum_script_signing_summary),
+                icon = Icons.Outlined.VpnKey,
+                checked = pqScriptSigningEnforced,
+                onCheckedChange = { viewModel.setPqScriptSigningEnforced(it) }
+            )
+            SettingsDivider()
+            SettingsNavRow(
+                title = stringResource(R.string.quantum_selftest_title),
+                subtitle = stringResource(R.string.quantum_selftest_summary),
+                value = selfTestBadge,
+                icon = Icons.Outlined.Verified,
+                onClick = {
+                    if (!isQuantumActionRunning) {
+                        viewModel.runQuantumSelfTest { report ->
+                            val msg = if (report.allPassed) {
+                                context.getString(R.string.quantum_selftest_passed_toast, report.durationMs)
+                            } else {
+                                context.getString(
+                                    R.string.quantum_selftest_failed_toast,
+                                    report.errorSummary ?: ""
+                                )
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            )
+            SettingsDivider()
+            SettingsNavRow(
+                title = stringResource(R.string.quantum_rotate_keys_title),
+                subtitle = stringResource(R.string.quantum_rotate_keys_summary),
+                icon = Icons.Outlined.Autorenew,
+                onClick = {
+                    if (!isQuantumActionRunning) {
+                        viewModel.rotateQuantumKeys { result ->
+                            val msg = if (result.success) {
+                                context.getString(R.string.quantum_rotate_success_toast, result.newEpoch)
+                            } else {
+                                context.getString(
+                                    R.string.quantum_rotate_failed_toast,
+                                    result.errorMessage ?: ""
+                                )
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
         SettingsSection(title = stringResource(R.string.category_storage)) {
             SettingsNavRow(
                 title = stringResource(R.string.menu_clear_browsing_data),
@@ -791,21 +957,24 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            val isTablet = maxWidth >= 700.dp
+            val layoutProfile = WindowLayoutProfile(maxWidth, maxHeight)
+            val isTablet = layoutProfile.isTabletOrWide
 
             if (isTablet) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     Surface(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .width(250.dp),
+                            .width(layoutProfile.adaptiveSidebarWidth),
                         color = MaterialTheme.colorScheme.surface,
                         tonalElevation = 1.dp
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(12.dp),
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp)
+                                .navigationBarsPadding(),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             SettingsCategory.values().forEach { category ->
@@ -844,7 +1013,8 @@ fun SettingsScreen(
                                     .widthIn(max = 680.dp)
                                     .fillMaxSize()
                                     .verticalScroll(rememberScrollState())
-                                    .padding(vertical = 16.dp),
+                                    .padding(vertical = 16.dp)
+                                    .navigationBarsPadding(),
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 when (category) {
@@ -863,7 +1033,6 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    // Modern Horizontal Category Pill Filter Bar on Mobile
                     androidx.compose.foundation.lazy.LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -912,7 +1081,8 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 8.dp)
+                            .navigationBarsPadding(),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         if (showAllMobileSections) {
@@ -952,12 +1122,8 @@ private fun <T> SingleChoiceSelectionDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.interactiveLiquidGlass(
-            shape = RoundedCornerShape(24.dp),
-            elevation = 8.dp
-        ),
-        shape = RoundedCornerShape(24.dp),
-        containerColor = Color.Transparent,
+        shape = RoundedCornerShape(AdBlockRadius.lg),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = {
             Text(
                 text = title,
@@ -972,16 +1138,18 @@ private fun <T> SingleChoiceSelectionDialog(
                 options.forEach { (value, label) ->
                     val isSelected = value == selected
                     Surface(
+                        onClick = { onSelect(value) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .interactiveLiquidGlass(
-                                isActive = isSelected,
-                                shape = RoundedCornerShape(14.dp),
-                                elevation = if (isSelected) 3.dp else 1.dp
-                            )
-                            .clickable { onSelect(value) },
-                        color = Color.Transparent,
-                        shape = RoundedCornerShape(14.dp)
+                            .heightIn(min = 48.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        ),
+                        shape = RoundedCornerShape(AdBlockRadius.md)
                     ) {
                         Row(
                             modifier = Modifier
@@ -995,16 +1163,13 @@ private fun <T> SingleChoiceSelectionDialog(
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                 ),
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
                             LiquidGlassRadioButton(
                                 selected = isSelected,
-                                onClick = { onSelect(value) },
-                                modifier = Modifier.interactiveLiquidGlass(
-                                    isActive = isSelected,
-                                    shape = CircleShape,
-                                    elevation = 2.dp
-                                )
+                                onClick = { onSelect(value) }
                             )
                         }
                     }

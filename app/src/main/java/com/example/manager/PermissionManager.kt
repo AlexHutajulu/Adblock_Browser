@@ -48,6 +48,12 @@ class PermissionManager(private val context: Context) {
             }
         }
 
+        fun isSameNormalizedOrigin(originA: String?, originB: String?): Boolean {
+            val a = normalizePermissionOrigin(originA) ?: return false
+            val b = normalizePermissionOrigin(originB) ?: return false
+            return a == b
+        }
+
         fun isOriginEligibleForPermission(url: String?, type: SitePermissionType): Boolean {
             val normalized = normalizePermissionOrigin(url) ?: return false
             if (normalized.startsWith("https://")) return true

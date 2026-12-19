@@ -21,14 +21,14 @@ import java.util.concurrent.TimeUnit
 object FilterListManager {
 
     private const val TAG = "FilterListManager"
-    private const val CACHE_DURATION_MS = 24 * 60 * 60 * 1000L // 24 jam
-    internal const val MAX_SINGLE_LIST_BYTES = 8 * 1024 * 1024 // 8 MB per list
-    internal const val MAX_TOTAL_CACHE_BYTES = 20 * 1024 * 1024 // 20 MB total cache
+    private const val CACHE_DURATION_MS = 24 * 60 * 60 * 1000L
+    internal const val MAX_SINGLE_LIST_BYTES = 8 * 1024 * 1024
+    internal const val MAX_TOTAL_CACHE_BYTES = 20 * 1024 * 1024
     private const val MAX_REDIRECTS = 3
     internal const val MAX_RULE_LINE_LENGTH = 2048
     internal const val MAX_NET_RULES = 150_000
     internal const val MAX_COSMETIC_RULES = 80_000
-    internal const val MIN_REFRESH_COOLDOWN_MS = 60_000L // 1 menit cooldown minimum antar-unduhan
+    internal const val MIN_REFRESH_COOLDOWN_MS = 60_000L
 
     @Volatile
     private var lastDownloadAttemptMs: Long = 0L
@@ -41,8 +41,7 @@ object FilterListManager {
         return minOf(30_000L * (1L shl shift), 15 * 60_000L)
     }
 
-    // Sumber filter eksternal dikosongkan agar 100% bebas dari lisensi pihak ketiga (GPL/CC-BY-SA).
-    // Seluruh aturan menggunakan mesin internal mandiri (CleanAdEngine, HeuristicsEngine & fallback.txt).
+    // Intentionally empty to avoid GPL/CC-BY-SA third-party filter lists; rules come from bundled fallback.txt.
     private val FILTER_LIST_URLS = emptyMap<String, String>()
 
     data class ParsedRules(
@@ -234,12 +233,7 @@ object FilterListManager {
         return null
     }
 
-    /**
-     * Shared TOCTOU-free DNS resolver for OkHttpClient instances.
-     * Validates the resolved [InetAddress] list at socket connection time and
-     * rejects any hostname that resolves to a loopback, private, link-local,
-     * CGNAT, or multicast address (defending against DNS Rebinding / SSRF).
-     */
+    /** Rejects loopback, private, link-local, CGNAT, and multicast IPs at socket connection time to prevent DNS rebinding. */
     val SAFE_PUBLIC_DNS: okhttp3.Dns = object : okhttp3.Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val cleanHost = hostname.trim().lowercase(Locale.US).removeSurrounding("[", "]").trimEnd('.')
@@ -256,15 +250,15 @@ object FilterListManager {
     }
 
     private fun downloadAllLists(context: Context, cacheFile: File): String {
-        val clientBuilder = OkHttpClient.Builder()
-            .dns(SAFE_PUBLIC_DNS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(40, TimeUnit.SECONDS)
-        // Certificate pinning, when pins are configured in CertificatePinning.
-        // See that file for why pins are not hard-coded from a proxy environment.
+        val clientBuilder = com.example.crypto.QuantumTlsHardening.applyHardenedTls(
+            OkHttpClient.Builder()
+                .dns(SAFE_PUBLIC_DNS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .callTimeout(40, TimeUnit.SECONDS)
+        )
         CertificatePinning.buildPinner()?.let { clientBuilder.certificatePinner(it) }
         val client = clientBuilder.build()
 

@@ -3,10 +3,7 @@ package com.yourbrowser.adblock
 import android.content.Context
 import android.os.Build
 
-/**
- * Lightweight façade delegating to [AdGuardDnsFilter] (audit M4: consolidated
- * overlapping AdGuard DoH caches and removed redundant OkHttpClient allocation).
- */
+/** Facade delegating to [AdGuardDnsFilter] so all callers share one DoH client and cache. */
 object AdguardDnsResolver {
     @Volatile
     private var initialized = false

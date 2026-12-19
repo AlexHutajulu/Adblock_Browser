@@ -24,9 +24,14 @@
 -keep class com.example.manager.CustomToolbarScript { *; }
 -keep class com.example.manager.BrowserExtension { *; }
 
-# Keep RenderConfigProvider & FrameMetricsTelemetrySync entrypoints
+# Keep RenderConfigProvider manifest ContentProvider entrypoint
 -keep class com.example.manager.RenderConfigProvider { *; }
--keep class com.example.manager.FrameMetricsTelemetrySync { *; }
+
+# Keep Post-Quantum Cryptography models and Bouncy Castle lightweight primitives
+-keep class com.example.crypto.** { *; }
+-dontwarn org.bouncycastle.**
+-dontwarn javax.naming.**
+-dontwarn javax.security.auth.**
 
 # OkHttp & Coroutines rules
 -dontwarn okhttp3.**

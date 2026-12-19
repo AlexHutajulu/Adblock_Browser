@@ -329,7 +329,7 @@ object AbpRuleEngine {
                 isSameSiteImageProxy(reqHost, srcHost, lowerUrl)
             val isThirdParty = isThirdParty(reqHost, srcHost) && !isProxiedSameSiteImage
 
-            // 1. Evaluate $important block rules first (per ABP/uBO spec, $important overrides @@ exception rules)
+            // Per ABP/uBO spec, $important block rules override @@ exception rules.
             var hImp = reqHost
             while (hImp.isNotEmpty()) {
                 domainOnlyBlock[hImp]?.forEach { rule ->
@@ -374,13 +374,10 @@ object AbpRuleEngine {
             }
 
             for (rule in blockRules) {
-                // Protect first-party from unanchored generic substring rules
+                // Skip unanchored generic substring rules on first-party requests, media streams, and content images.
                 if (!isThirdParty && !rule.isDomainAnchored && rule.includedDomains == null && rule.thirdPartyOnly != false) {
                     continue
                 }
-                // Protect media streams, manifests, segments, and subtitles from overly broad unanchored generic rules
-                // that do not explicitly specify $media and are not scoped to specific domains, unless explicit video-ad
-                // indicators are present in the URL.
                 if (resourceType.isMediaFamily &&
                     !rule.isDomainAnchored &&
                     rule.includedDomains == null &&
@@ -389,8 +386,6 @@ object AbpRuleEngine {
                 ) {
                     continue
                 }
-                // Protect legitimate content images & thumbnails from overly broad unanchored substring rules
-                // unless the URL has an explicit image-ad indicator.
                 if (resourceType == ResourceType.IMAGE &&
                     !rule.isDomainAnchored &&
                     rule.includedDomains == null &&
@@ -566,7 +561,6 @@ object AbpRuleEngine {
         val query = extractQuery(lower)
 
         return when {
-            // 1. Streaming manifests (HLS / DASH / Smooth Streaming)
             cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".m3u") ||
                 cleanPath.endsWith(".mpd") || cleanPath.endsWith(".ism") || cleanPath.endsWith(".isml") ||
                 cleanPath.contains(".m3u8/") || cleanPath.contains(".mpd/") ||
@@ -582,7 +576,6 @@ object AbpRuleEngine {
                     "mime=application/dash+xml"
                 ) -> ResourceType.MEDIA_MANIFEST
 
-            // 2. Streaming media segments (MPEG-TS, CMAF/fMP4 segments)
             cleanPath.endsWith(".m4s") || cleanPath.endsWith(".ts") || cleanPath.endsWith(".m2ts") ||
                 cleanPath.endsWith(".m4f") || cleanPath.endsWith(".cmfv") || cleanPath.endsWith(".cmfa") ||
                 cleanPath.endsWith(".fmp4") ||
@@ -591,7 +584,6 @@ object AbpRuleEngine {
                     cleanPath.contains("/chunk/") || cleanPath.contains("/frag/")) &&
                     (rangeHeader.startsWith("bytes=") || accept.startsWith("video/") || accept.startsWith("audio/"))) -> ResourceType.MEDIA_SEGMENT
 
-            // 3. Subtitles & captions
             cleanPath.endsWith(".vtt") || cleanPath.endsWith(".webvtt") ||
                 cleanPath.endsWith(".srt") || cleanPath.endsWith(".ass") || cleanPath.endsWith(".ssa") ||
                 cleanPath.endsWith(".ttml") || cleanPath.endsWith(".dfxp") || cleanPath.endsWith(".sbv") ||
@@ -600,7 +592,6 @@ object AbpRuleEngine {
                 accept.contains("application/x-subrip") ||
                 queryContainsAny(query, "format=vtt", "format=srt", "format=ttml", "fmt=vtt", "fmt=srv3", "mime=text/vtt") -> ResourceType.SUBTITLE
 
-            // 4. Direct media files & dynamic media streaming endpoints
             cleanPath.endsWith(".mp4") || cleanPath.endsWith(".webm") || cleanPath.endsWith(".mkv") ||
                 cleanPath.endsWith(".m4v") || cleanPath.endsWith(".mov") || cleanPath.endsWith(".ogv") ||
                 cleanPath.endsWith(".ogg") || cleanPath.endsWith(".oga") || cleanPath.endsWith(".mp3") ||
@@ -623,33 +614,26 @@ object AbpRuleEngine {
                     !cleanPath.endsWith(".js") && !cleanPath.endsWith(".css") &&
                     !cleanPath.endsWith(".pdf") && !cleanPath.endsWith(".zip")) -> ResourceType.MEDIA
 
-            // 5. Scripts
             cleanPath.endsWith(".js") || cleanPath.endsWith(".mjs") || cleanPath.endsWith(".cjs") ||
                 secFetchDest == "script" || accept.contains("javascript") || accept.contains("ecmascript") -> ResourceType.SCRIPT
 
-            // 6. Stylesheets
             cleanPath.endsWith(".css") || secFetchDest == "style" || accept.contains("text/css") -> ResourceType.STYLESHEET
 
-            // 7. Images & thumbnails
             cleanPath.endsWith(".png") || cleanPath.endsWith(".jpg") || cleanPath.endsWith(".jpeg") ||
                 cleanPath.endsWith(".gif") || cleanPath.endsWith(".webp") || cleanPath.endsWith(".svg") ||
                 cleanPath.endsWith(".ico") || cleanPath.endsWith(".avif") || cleanPath.endsWith(".bmp") ||
                 cleanPath.endsWith(".apng") || cleanPath.endsWith(".jfif") ||
                 secFetchDest == "image" || accept.startsWith("image/") -> ResourceType.IMAGE
 
-            // 8. Fonts
             cleanPath.endsWith(".woff") || cleanPath.endsWith(".woff2") || cleanPath.endsWith(".ttf") ||
                 cleanPath.endsWith(".otf") || cleanPath.endsWith(".eot") ||
                 secFetchDest == "font" || accept.startsWith("font/") || accept.contains("application/font-") -> ResourceType.FONT
 
-            // 9. Ping / beacon telemetry
             lower.contains("/collect") || lower.contains("/beacon") || lower.contains("/ptracking") ||
                 secFetchDest == "ping" -> ResourceType.PING
 
-            // 10. Subdocuments (iframes / embeds)
             secFetchDest == "iframe" || secFetchDest == "frame" || secFetchDest == "embed" -> ResourceType.SUBDOCUMENT
 
-            // 11. XHR / JSON / XML / Fetch API requests
             accept.contains("application/json") || cleanPath.endsWith(".json") ||
                 cleanPath.endsWith(".xml") || accept.contains("application/xml") ||
                 requestedWith == "xmlhttprequest" -> ResourceType.XMLHTTPREQUEST
@@ -657,7 +641,6 @@ object AbpRuleEngine {
             secFetchDest == "empty" || secFetchMode == "cors" ||
                 cleanPath.contains("/api/") || cleanPath.contains("/graphql") || cleanPath.contains("/ajax/") -> ResourceType.XHR_FETCH
 
-            // 12. HTML subdocuments
             accept.contains("text/html") || accept.contains("application/xhtml+xml") ||
                 cleanPath.endsWith(".html") || cleanPath.endsWith(".htm") -> ResourceType.SUBDOCUMENT
 
@@ -855,9 +838,7 @@ object AbpRuleEngine {
                 }
             }
 
-            // If a rule only specifies non-subresource modifiers (e.g., $popup, $elemhide, $generichide)
-            // without any positive or negated subresource type, it must NOT become a wildcard (resourceMask == 0)
-            // subresource network blocker.
+            // Drop rules that only set non-subresource modifiers (e.g. $popup, $elemhide) so they do not become wildcard network blockers.
             if (hasNonSubresourceModifier && resourceMask == 0 && excludedResourceMask == 0) {
                 skippedCount++
                 continue

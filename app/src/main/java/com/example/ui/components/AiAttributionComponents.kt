@@ -186,7 +186,6 @@ fun DeveloperAiAttributionSection(
                 .padding(if (showCardContainer) (if (isCompact) 12.dp else 16.dp) else 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Developer Credit Badge
             Surface(
                 shape = RoundedCornerShape(100.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
@@ -242,7 +241,6 @@ fun DeveloperAiAttributionSection(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 5 Official AI Collaborator Badges: Antigravity, Gemini, Claude, ChatGPT, Meta Muse
             val badgeIconSize: Dp = if (isCompact) 16.dp else 18.dp
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),

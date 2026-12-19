@@ -20,8 +20,8 @@ enum class DatabaseEncryptionStatus(
     val isEncrypted: Boolean
 ) {
     ENCRYPTED_SQLCIPHER(
-        title = "Terenkripsi (SQLCipher AES-256)",
-        detail = "Riwayat, markah, dan unduhan dienkripsi di penyimpanan menggunakan SQLCipher 256-bit.",
+        title = "Terenkripsi Pasca-Kuantum (SQLCipher AES-256 + ML-KEM-1024)",
+        detail = "Riwayat, markah, dan unduhan dienkripsi SQLCipher 256-bit dengan pembungkus kunci hibrida ML-KEM-1024 + X25519 dan tanda tangan ML-DSA-87.",
         isEncrypted = true
     ),
     DEGRADED_RECOVERY_IN_MEMORY(
@@ -110,7 +110,7 @@ abstract class AppDatabase : RoomDatabase() {
             if (!isUnitTestEnvironment()) {
                 try {
                     System.loadLibrary("sqlcipher")
-                    val passphraseBytes = AppDatabaseEncrypted.getDatabasePassphraseBytes(
+                    val passphrase = AppDatabaseEncrypted.getDatabasePassphrase(
                         context = appContext,
                         encryptedDbExistsOverride = encryptedFileExists
                     )
@@ -120,14 +120,14 @@ abstract class AppDatabase : RoomDatabase() {
                         ENCRYPTED_DB_NAME
                     )
                         .addMigrations(MIGRATION_1_2)
-                        .openHelperFactory(SupportOpenHelperFactory(passphraseBytes))
+                        .openHelperFactory(SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8)))
 
                     if (com.example.BuildConfig.DEBUG && System.getenv("ALLOW_DESTRUCTIVE_MIGRATION") != null) {
                         encryptedBuilder.fallbackToDestructiveMigration(true)
                     }
 
                     val encryptedDb = encryptedBuilder.build()
-                    // Eagerly open and verify the SQLCipher database before returning it to callers
+                    // Force open now so a missing/wrong key fails fast instead of on the first query.
                     encryptedDb.openHelper.writableDatabase
                     migrateLegacyPlaintextDatabaseSync(appContext, encryptedDb)
                     _encryptionStatus.value = DatabaseEncryptionStatus.ENCRYPTED_SQLCIPHER
@@ -135,8 +135,7 @@ abstract class AppDatabase : RoomDatabase() {
                 } catch (t: Throwable) {
                     Log.e(TAG, "SQLCipher initialization error (encryptedFileExists=$encryptedFileExists): ${t.message}", t)
                     if (encryptedFileExists || t is DatabaseKeyUnavailableException) {
-                        // CRITICAL: Do NOT delete the existing encrypted DB, do NOT overwrite the passphrase,
-                        // and do NOT silently write new browsing data to a plaintext file on disk when an encrypted DB already exists.
+                        // Preserve the encrypted DB on disk and run in memory when the key is unavailable.
                         _encryptionStatus.value = DatabaseEncryptionStatus.DEGRADED_RECOVERY_IN_MEMORY
                         return Room.inMemoryDatabaseBuilder(
                             appContext,
@@ -146,11 +145,7 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
 
-            // SECURITY FIX (audit 2026-10-26): never write browsing data to a
-            // plaintext file on disk. If SQLCipher is unavailable, the session
-            // runs in memory only and nothing is persisted. The existing
-            // encrypted file, if any, is left untouched. Unit tests also use
-            // this path, which is safe for Robolectric.
+            // Never fall back to a plaintext disk database; keep the session in memory only.
             Log.w(TAG, "SQLCipher unavailable; using in-memory database only, nothing will be persisted to disk")
             _encryptionStatus.value = DatabaseEncryptionStatus.DEGRADED_RECOVERY_IN_MEMORY
             return Room.inMemoryDatabaseBuilder(

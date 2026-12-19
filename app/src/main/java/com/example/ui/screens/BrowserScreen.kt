@@ -108,7 +108,6 @@ fun BrowserScreen(
     var showShieldDialog by remember { mutableStateOf(false) }
     var showSecurityDashboard by remember { mutableStateOf(false) }
 
-    // Chrome Find in Page state
     var showFindInPage by remember { mutableStateOf(false) }
     var findInPageQuery by remember { mutableStateOf("") }
 
@@ -136,8 +135,7 @@ fun BrowserScreen(
     val deviceTiltState by viewModel.deviceTiltState.collectAsState()
     val smartTiltDismissedQuadrant by viewModel.smartTiltDismissedQuadrant.collectAsState()
 
-    // Screen Orientation follows the user's system device rotation setting directly.
-    // If system auto-rotate is OFF, device stays locked; if ON, it rotates naturally.
+    // Screen orientation follows the system auto-rotate setting directly.
     val hostActivity = context as? android.app.Activity
     LaunchedEffect(Unit) {
         if (hostActivity != null && hostActivity.requestedOrientation != android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
@@ -168,7 +166,6 @@ fun BrowserScreen(
         )
     }
 
-    // Unified BackHandler - Steps back one page at a time in WebView history before returning to Home
     androidx.activity.compose.BackHandler(enabled = !isSettingsOpen) {
         val webView = webViewPool[activeTabId]
 
@@ -197,10 +194,8 @@ fun BrowserScreen(
         } else if (showSecurityDashboard) {
             showSecurityDashboard = false
         } else if (webView?.canGoBack() == true) {
-            // Step back inside WebView history (never jumps straight to Home)
             viewModel.goBack()
         } else if (activeTab.url.isNotBlank() && activeTab.url != "about:blank") {
-            // Check per-tab backup history stack first, or return to New Tab Home
             viewModel.goBack()
         } else if (tabs.size > 1) {
             viewModel.removeTab(activeTabId)
@@ -218,13 +213,11 @@ fun BrowserScreen(
     val isAppPaused by viewModel.isAppPaused.collectAsState()
     val backgroundPlaybackEnabled by viewModel.backgroundPlaybackEnabled.collectAsState()
 
-    // Balanced RAM Optimization: Keep at most 3 active WebViews in the LRU pool and auto-suspend older tabs
     val tabIds = remember(tabs) { tabs.map { it.id }.toSet() }
     LaunchedEffect(tabIds, activeTabId) {
-        // Touch active tab entry to update access order in LinkedHashMap LRU
+        // Touch the active tab to refresh its access order in the LRU LinkedHashMap.
         val activeWv = webViewPool[activeTabId]
         if (activeWv != null) {
-            // Access recorded in LinkedHashMap(accessOrder = true)
         }
         viewModel.markTabSuspended(activeTabId, false)
 
@@ -235,7 +228,7 @@ fun BrowserScreen(
             webViewPool.remove(staleId)?.let { safeDestroyWebView(it) }
         }
 
-        // Keep up to 12 active WebViews in the pool when Background Playback is enabled so switching across Tab 1, Tab 2, Tab 3+ never kills previous tabs
+        // Allow a larger pool when Background Playback is enabled so switching tabs does not evict playing tabs.
         val maxPoolSize = if (backgroundPlaybackEnabled) 12 else 4
         if (webViewPool.size > maxPoolSize) {
             val evictCandidates = synchronized(webViewPool) {
@@ -251,7 +244,6 @@ fun BrowserScreen(
         }
     }
 
-    // 1-Tap & System Memory Trim Hibernation Handler
     LaunchedEffect(hibernateSignal) {
         if (hibernateSignal <= 0L) return@LaunchedEffect
         val toHibernate = synchronized(webViewPool) {
@@ -265,13 +257,12 @@ fun BrowserScreen(
         }
     }
 
-    // Battery & CPU Hibernation: Pause inactive background tabs and resume only the active tab
     val anyAudioPlaying = remember(tabs) { tabs.any { it.isPlayingAudio } }
     LaunchedEffect(activeTabId, isAppPaused, backgroundPlaybackEnabled, anyAudioPlaying) {
         val snapshot = synchronized(webViewPool) { webViewPool.entries.toList() }
         snapshot.forEach { (id, wv) ->
             val tabObj = tabs.find { it.id == id }
-            // JANGAN PERNAH pause WebView jika Background Playback aktif atau sedang memutar media
+            // Never pause WebViews while background playback is enabled or audio is active.
             val keepAlive = backgroundPlaybackEnabled || (tabObj?.isPlayingAudio == true)
 
             if ((id == activeTabId && !isAppPaused) || keepAlive) {
@@ -292,7 +283,7 @@ fun BrowserScreen(
             }
         }
 
-        // Cegah pause timer global jika ada tab yang harus tetap hidup
+        // Keep global WebView timers running if any tab must stay alive.
         val shouldKeepTimersAlive = backgroundPlaybackEnabled || tabs.any { it.isPlayingAudio }
         if (isAppPaused && !shouldKeepTimersAlive) {
             try {
@@ -301,7 +292,7 @@ fun BrowserScreen(
         }
     }
 
-    // WebViews are managed in viewModel.webViewPool across the app process lifetime so exiting/re-entering never refreshes tabs
+    // Pooled WebViews live in viewModel.webViewPool across the process lifetime so route changes do not reload tabs.
 
     var addressInput by remember { mutableStateOf(activeTab.url) }
     var isAddressBarFocused by remember { mutableStateOf(false) }
@@ -357,14 +348,21 @@ fun BrowserScreen(
 
     val pendingPermissionRequest by viewModel.pendingPermissionRequest.collectAsState()
 
-    // Pure Chrome M3 Site Permission Request Dialog
+    val allowScreenRecordingGlobal by viewModel.allowScreenRecording.collectAsState()
+
     pendingPermissionRequest?.let { request ->
         val isIncognitoReq = request.isIncognito || activeTab.isPrivate
+        val permDialogSecurePolicy = if ((isIncognitoReq || tabs.any { it.isPrivate }) && !allowScreenRecordingGlobal) {
+            androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+        } else {
+            androidx.compose.ui.window.SecureFlagPolicy.Inherit
+        }
         AlertDialog(
             onDismissRequest = {
                 request.onDeny()
                 viewModel.clearPendingPermissionRequest()
             },
+            properties = DialogProperties(securePolicy = permDialogSecurePolicy),
             icon = {
                 Icon(
                     imageVector = Icons.Outlined.Security,
@@ -597,7 +595,6 @@ fun BrowserScreen(
                         .padding(innerPadding)
                         .imePadding()
                 ) {
-                    // Tablet inline side panel
                     AnimatedVisibility(
                         visible = isTablet && (showTabsDialog || showBookmarks || showHistory),
                         enter = slideInHorizontally() + fadeIn(),
@@ -625,7 +622,6 @@ fun BrowserScreen(
                         }
                     }
 
-                    // Main Chrome Viewport
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -716,7 +712,6 @@ fun BrowserScreen(
                             )
                         }
 
-                        // Top Position: Chrome Scrollable Shortcut & Custom JS Bar
                         if (shortcutBarVisible && shortcutBarPosition == com.example.manager.ShortcutBarPosition.TOP) {
                             ChromeShortcutAndJsBar(
                                 viewModel = viewModel,
@@ -728,7 +723,6 @@ fun BrowserScreen(
                             )
                         }
 
-                        // Chrome thin 2dp progress bar
                         if (activeTab.isLoading) {
                             val animatedProgress by animateFloatAsState(
                                 targetValue = (activeTab.progress / 100f).coerceIn(0.05f, 1f),
@@ -751,8 +745,7 @@ fun BrowserScreen(
                             )
                         }
 
-                        // Active & Background-Playing Multi-Tab Web Content Stack
-                        // Keeping background tabs mounted in the window hierarchy prevents Chromium from detaching/stopping media when switching from Tab 1 to Tab 2, Tab 3, etc.
+                        // Keep background tabs mounted so Chromium does not stop media playback on tab switches.
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -825,14 +818,14 @@ fun BrowserScreen(
                                             onSearchSubmit = { viewModel.navigateTo(it) },
                                             onFocusOmnibox = {
                                                 try { addressBarFocusRequester.requestFocus() } catch (_: Exception) {}
-                                            }
+                                            },
+                                            onOpenShield = { showShieldDialog = true }
                                         )
                                     }
                                 }
                             }
                         }
 
-                        // Tablet Bottom Position: Docked Dynamic Island Liquid Glass Shortcut & Custom JS Bar (Below WebView so it never covers web content)
                         if (isTablet && shortcutBarVisible && shortcutBarPosition == com.example.manager.ShortcutBarPosition.BOTTOM) {
                             Box(
                                 modifier = Modifier
@@ -857,7 +850,6 @@ fun BrowserScreen(
                             }
                         }
 
-                        // Mobile & Tablet bottom docked Developer Tools Inspector
                         AnimatedVisibility(
                             visible = inspectToolsEnabled && activeDevState.isOpen,
                             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -880,7 +872,6 @@ fun BrowserScreen(
             }
         }
 
-        // Interactive Custom Element Zapper Floating Overlay
         if (isElementZapperActive) {
             val currentHost = remember(activeTab.url) {
                 try { Uri.parse(activeTab.url).host?.lowercase()?.removePrefix("www.") ?: "" } catch (_: Exception) { "" }
@@ -916,7 +907,6 @@ fun BrowserScreen(
             }
         }
 
-        // Mobile Full-Screen Chrome Overlays (whenever !isTablet, including when Desktop UA is enabled on mobile)
         if (!isTablet) {
             if (showTabsDialog) {
                 MobileTabsDialog(viewModel, tabs, activeTabId)
@@ -1123,16 +1113,15 @@ private fun ChromeMobileBottomBar(
     val accentTint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary
     val canBack = activeTab.canGoBack || (activeTab.url.isNotBlank() && activeTab.url != "about:blank")
 
-    // Kapsul Navigasi Bawah Modern Responsif (Anti-Terpotong di semua ukuran layar)
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         val isCompactWidth = maxWidth < 360.dp
-        val btnSize = if (isCompactWidth) 42.dp else 46.dp
+        val btnSize = if (isCompactWidth) 44.dp else 46.dp
         val orbSize = if (isCompactWidth) 46.dp else 50.dp
-        val barHeight = if (isCompactWidth) 56.dp else 60.dp
+        val barHeight = if (isCompactWidth) 58.dp else 60.dp
 
         Box(
             modifier = Modifier
@@ -1224,7 +1213,7 @@ private fun ChromeMobileBottomBar(
                             )
                             .clickable(
                                 interactionSource = newTabInteraction,
-                                indication = null,
+                                indication = ripple(bounded = true),
                                 onClick = onNewTab
                             )
                             .testTag("mobile_new_tab_orb"),
@@ -1254,9 +1243,10 @@ private fun ChromeMobileBottomBar(
                                     )
                                 } else Modifier
                             )
+                            .clip(CircleShape)
                             .clickable(
                                 interactionSource = shortcutInteraction,
-                                indication = null,
+                                indication = ripple(bounded = true),
                                 onClick = { viewModel.setShortcutBarVisible(!shortcutBarVisible) }
                             )
                             .testTag("mobile_toggle_shortcut_bar"),
@@ -1490,7 +1480,6 @@ fun TabletHorizontalTabBar(
 
             Spacer(modifier = Modifier.width(4.dp))
 
-            // Quick Mode Toggle Pill (Desktop <-> Mobile)
             Surface(
                 onClick = {
                     val nextMode = if (currentDisplayMode == DisplayMode.DESKTOP) DisplayMode.MOBILE else DisplayMode.DESKTOP
@@ -1588,22 +1577,19 @@ fun TabletOrMobileToolbar(
     val isDark = isAppInDarkTheme()
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val isCompactToolbarWidth = maxWidth < 360.dp
-        val isFloatingWindow = maxHeight < 560.dp || isCompactToolbarWidth
+        val isCompactToolbarWidth = maxWidth < 380.dp
         Column(modifier = Modifier.fillMaxWidth()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = toolbarBg
             ) {
-                // PERBAIKAN: Gunakan windowInsetsPadding + extra top padding hanya jika bilah tab horizontal di atas tidak aktif
+                // Apply status-bar top inset only when the horizontal tab strip above is hidden.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
                             if (!isTablet && currentDisplayMode != DisplayMode.DESKTOP) {
-                                Modifier
-                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                                    .then(if (isFloatingWindow) Modifier.padding(top = 12.dp) else Modifier)
+                                Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
                             } else {
                                 Modifier
                             }
@@ -1665,11 +1651,10 @@ fun TabletOrMobileToolbar(
                         Spacer(modifier = Modifier.width(6.dp))
                     }
 
-                    // Home button with Interactive Liquid Glass lens
                     val homeInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .interactiveLiquidGlass(
                                 interactionSource = homeInteraction,
                                 shape = CircleShape,
@@ -1679,7 +1664,7 @@ fun TabletOrMobileToolbar(
                             )
                             .clickable(
                                 interactionSource = homeInteraction,
-                                indication = null
+                                indication = ripple(bounded = true)
                             ) {
                                 focusManager.clearFocus()
                                 viewModel.goHome()
@@ -1696,7 +1681,6 @@ fun TabletOrMobileToolbar(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // Interactive Liquid Glass Pill Omnibox
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -1720,7 +1704,6 @@ fun TabletOrMobileToolbar(
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Chrome Page Info / SSL Lock button inside left of Omnibox
                         IconButton(
                             onClick = onShowSecurityDashboard,
                             modifier = Modifier.size(36.dp)
@@ -1781,57 +1764,57 @@ fun TabletOrMobileToolbar(
                         if (addressInput.isNotEmpty() && isOmniboxFocused) {
                             IconButton(
                                 onClick = onClearAddressInput,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(38.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Bersihkan URL",
                                     tint = subTint,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         } else {
                             if (activeTab.url.isNotBlank() && activeTab.url != "about:blank") {
                                 IconButton(
                                     onClick = { if (activeTab.isLoading) viewModel.stop() else viewModel.reload() },
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.size(38.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
                                         contentDescription = if (activeTab.isLoading) "Hentikan" else "Muat Ulang",
                                         tint = subTint,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            // 1-Tap Switch to Desktop Mode right inside the Omnibox
-                            IconButton(
-                                onClick = {
-                                    viewModel.setDisplayMode(DisplayMode.DESKTOP)
-                                    Toast.makeText(context, "Beralih ke Mode Desktop", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DesktopWindows,
-                                    contentDescription = "Mode Desktop",
-                                    tint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                            if (!isCompactToolbarWidth) {
+                                IconButton(
+                                    onClick = {
+                                        viewModel.setDisplayMode(DisplayMode.DESKTOP)
+                                        Toast.makeText(context, "Beralih ke Mode Desktop", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DesktopWindows,
+                                        contentDescription = "Mode Desktop",
+                                        tint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // Right Action Buttons wrapped in Interactive Liquid Glass
                     val extensionsList by viewModel.extensions.collectAsState()
                     val enabledExtCount = remember(extensionsList) { extensionsList.count { it.isEnabled } }
                     val extInteraction = remember { MutableInteractionSource() }
 
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .interactiveLiquidGlass(
                                 isActive = enabledExtCount > 0,
                                 interactionSource = extInteraction,
@@ -1842,7 +1825,7 @@ fun TabletOrMobileToolbar(
                             )
                             .clickable(
                                 interactionSource = extInteraction,
-                                indication = null
+                                indication = ripple(bounded = true)
                             ) { viewModel.setExtensionsHubVisible(true) }
                             .testTag("toolbar_extensions_button"),
                         contentAlignment = Alignment.Center
@@ -1931,7 +1914,6 @@ fun TabletOrMobileToolbar(
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    // Authentic Google Chrome 3-Dot Overflow Menu with Liquid Glass Button
                     val menuConfig = LocalConfiguration.current
                     val menuStatusBarTop = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
                     val menuNavBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -1975,7 +1957,6 @@ fun TabletOrMobileToolbar(
                             .widthIn(min = 260.dp, max = 320.dp)
                             .heightIn(max = maxMenuHeight)
                     ) {
-                        // Chrome Top 5-Icon Action Bar inside 3-dot Menu
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2124,7 +2105,6 @@ fun TabletOrMobileToolbar(
                             )
                         }
 
-                        // Chrome "Desktop site" toggle with Checkbox
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.menu_desktop_site)) },
                             leadingIcon = { Icon(Icons.Outlined.DesktopWindows, contentDescription = null) },
@@ -2290,7 +2270,6 @@ fun TabletOrMobileToolbar(
             )
         }
 
-        // Authentic Chrome Omnibox Quick Actions & Autocomplete Bar when Focused
         AnimatedVisibility(
             visible = isOmniboxFocused,
             enter = expandVertically() + fadeIn(),
@@ -2302,7 +2281,6 @@ fun TabletOrMobileToolbar(
                 tonalElevation = 3.dp
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    // Quick Actions Row (Copy URL, Share, Paste & Go)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2347,7 +2325,6 @@ fun TabletOrMobileToolbar(
                         )
                     }
 
-                    // Live Autocomplete Suggestions from Bookmarks & History
                     val query = addressInput.trim().lowercase()
                     val suggestions = remember(query, bookmarks, history) {
                         if (query.isBlank()) emptyList()
@@ -2865,10 +2842,18 @@ fun MobileTabsDialog(
     }
     val regularCount = remember(tabs) { tabs.count { !it.isPrivate } }
     val incognitoCount = remember(tabs) { tabs.count { it.isPrivate } }
+    val allowScreenRecording by viewModel.allowScreenRecording.collectAsState()
 
     Dialog(
         onDismissRequest = { viewModel.setTabsDialogVisible(false) },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = if ((showIncognitoTabs || incognitoCount > 0) && !allowScreenRecording) {
+                androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+            } else {
+                androidx.compose.ui.window.SecureFlagPolicy.Inherit
+            }
+        )
     ) {
         val bg = if (showIncognitoTabs) ChromeIncognitoBg else MaterialTheme.colorScheme.background
         val textPrimary = if (showIncognitoTabs) ChromeIncognitoText else MaterialTheme.colorScheme.onSurface
@@ -2888,7 +2873,6 @@ fun MobileTabsDialog(
                 val gridMinCellSize = if (maxWidth < 360.dp) 130.dp else 156.dp
 
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Responsive Chrome Tab Switcher Top Bar (Anti-Clipping on narrow Floating Window)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2896,7 +2880,6 @@ fun MobileTabsDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left: "+ New tab" button
                         if (isCompactDialogWidth) {
                             IconButton(
                                 onClick = {
@@ -2933,7 +2916,6 @@ fun MobileTabsDialog(
                             }
                         }
 
-                        // Center Regular vs Incognito Segmented Switcher
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = if (showIncognitoTabs) ChromeIncognitoOmnibox else MaterialTheme.colorScheme.surfaceContainer
@@ -3000,7 +2982,6 @@ fun MobileTabsDialog(
                             }
                         }
 
-                        // Right: 3-dot Tab Switcher menu + Close
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box {
                                 IconButton(onClick = { showTabSwitcherMenu = true }) {
@@ -3104,7 +3085,6 @@ fun MobileTabsDialog(
                             }
                         }
                     } else {
-                        // Responsive Tab Cards Grid
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(minSize = gridMinCellSize),
                             modifier = Modifier
@@ -3151,7 +3131,6 @@ fun MobileTabsDialog(
                                     border = borderStroke
                                 ) {
                                     Column(modifier = Modifier.fillMaxSize()) {
-                                        // Tab Card Header (Favicon + Title + Close X)
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -3204,7 +3183,6 @@ fun MobileTabsDialog(
                                             }
                                         }
 
-                                        // Tab Card Preview Body
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -3360,9 +3338,20 @@ fun MobileBookmarksDialog(
         )
     }
 
+    val bookmarksTabs by viewModel.tabs.collectAsState()
+    val bookmarksAllowCapture by viewModel.allowScreenRecording.collectAsState()
+    val bookmarksSecurePolicy = if (bookmarksTabs.any { it.isPrivate } && !bookmarksAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+    } else {
+        androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    }
+
     Dialog(
         onDismissRequest = { viewModel.setBookmarksVisible(false) },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = bookmarksSecurePolicy
+        )
     ) {
         Scaffold(
             topBar = {
@@ -3538,9 +3527,20 @@ fun MobileHistoryDialog(
         )
     }
 
+    val historyTabs by viewModel.tabs.collectAsState()
+    val historyAllowCapture by viewModel.allowScreenRecording.collectAsState()
+    val historySecurePolicy = if (historyTabs.any { it.isPrivate } && !historyAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+    } else {
+        androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    }
+
     Dialog(
         onDismissRequest = { viewModel.setHistoryVisible(false) },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = historySecurePolicy
+        )
     ) {
         Scaffold(
             topBar = {
@@ -3689,46 +3689,63 @@ fun WebErrorPlaceholderPage(
     errorMsg: String?,
     viewModel: BrowserViewModel
 ) {
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Outlined.CloudOff,
-            contentDescription = "Offline Error",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(56.dp)
-        )
+        val viewportHeight = maxHeight
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = viewportHeight)
+                .padding(horizontal = 24.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.CloudOff,
+                contentDescription = "Kesalahan Koneksi",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(52.dp)
+            )
 
-        Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            text = "This site can't be reached",
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onBackground
-        )
+            Text(
+                text = "Situs tidak dapat dijangkau",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
 
-        Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = errorMsg ?: "Check if there is a typo in the URL or verify your connection.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
+            Text(
+                text = errorMsg ?: "Periksa kembali alamat URL atau sambungan internet Anda, lalu coba muat ulang.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 420.dp)
+            )
 
-        Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { viewModel.reload() }) {
-                Text(stringResource(R.string.action_reload))
-            }
-            OutlinedButton(onClick = { viewModel.goHome() }) {
-                Text(stringResource(R.string.action_home))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = { viewModel.reload() },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Text(stringResource(R.string.action_reload))
+                }
+                OutlinedButton(
+                    onClick = { viewModel.goHome() },
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Text(stringResource(R.string.action_home))
+                }
             }
         }
     }
@@ -3808,7 +3825,6 @@ fun DesktopBrowserLayout(
             .background(desktopFrameBg)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
     ) {
-        // Tier 1: Structured Desktop Window Header & Tab Strip
         DesktopTabBar(
             viewModel = viewModel,
             tabs = tabs,
@@ -3817,7 +3833,6 @@ fun DesktopBrowserLayout(
             onToggleSidebar = toggleTabsAction
         )
 
-        // Tier 2: Structured Desktop Navigation, Omnibox & Action Dock
         if (showFindInPage) {
             ChromeFindInPageBar(
                 query = findInPageQuery,
@@ -3857,7 +3872,6 @@ fun DesktopBrowserLayout(
             )
         }
 
-        // Tier 3: Structured Desktop Bookmarks & Quick Workspace Tools Bar
         DesktopBookmarkBar(
             viewModel = viewModel,
             bookmarks = bookmarks,
@@ -3908,7 +3922,6 @@ fun DesktopBrowserLayout(
         val devToolsStates by viewModel.devToolsStates.collectAsState()
         val activeState = devToolsStates[activeTab.id] ?: DevToolsState()
 
-        // Adaptive Desktop Workspace Viewport (Docked Side-by-Side on Wide Screens, Slide-Over Drawer on Compact Screens)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3918,7 +3931,6 @@ fun DesktopBrowserLayout(
             val isWideWorkspace = workspaceProfile.isTabletOrWide
 
             Row(modifier = Modifier.fillMaxSize()) {
-                // Docked Left Sidebar on Wide/Landscape Viewports
                 AnimatedVisibility(
                     visible = isWideWorkspace && isSidebarOpen,
                     enter = slideInHorizontally() + fadeIn(),
@@ -3968,7 +3980,6 @@ fun DesktopBrowserLayout(
                     }
                 }
 
-                // Main Desktop Web Content Area (Multi-Tab Mounted Stack so Tab 1 keeps playing when switching to Tab 2, Tab 3, etc.)
                 val backgroundPlaybackEnabledDesktop by viewModel.backgroundPlaybackEnabled.collectAsState()
                 Box(
                     modifier = Modifier
@@ -4042,14 +4053,14 @@ fun DesktopBrowserLayout(
                                     onSearchSubmit = { viewModel.navigateTo(it) },
                                     onFocusOmnibox = {
                                         try { addressBarFocusRequester.requestFocus() } catch (_: Exception) {}
-                                    }
+                                    },
+                                    onOpenShield = onShowShield
                                 )
                             }
                         }
                     }
                 }
 
-                // Docked Right DevTools Inspector on Wide Viewports
                 AnimatedVisibility(
                     visible = isWideWorkspace && inspectToolsEnabled && activeState.isOpen,
                     enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
@@ -4069,7 +4080,6 @@ fun DesktopBrowserLayout(
                 }
             }
 
-            // Slide-Over Left Sidebar Drawer on Compact/Portrait Viewports (Never crushes the Desktop WebView!)
             if (!isWideWorkspace && isSidebarOpen) {
                 Box(
                     modifier = Modifier
@@ -4131,7 +4141,6 @@ fun DesktopBrowserLayout(
                 }
             }
 
-            // Bottom Sheet Docked DevTools on Compact Viewports
             androidx.compose.animation.AnimatedVisibility(
                 visible = !isWideWorkspace && inspectToolsEnabled && activeState.isOpen,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -4152,7 +4161,6 @@ fun DesktopBrowserLayout(
             }
         }
 
-        // Desktop Bottom Position: Docked Dynamic Island Liquid Glass Shortcut & Custom JS Bar (Below WebView so it never covers web content)
         androidx.compose.animation.AnimatedVisibility(
             visible = shortcutBarVisible && shortcutBarPosition == com.example.manager.ShortcutBarPosition.BOTTOM,
             enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
@@ -4263,7 +4271,6 @@ fun DesktopTabBar(
                 ),
             verticalAlignment = Alignment.Bottom
         ) {
-            // Left: Workspace Sidebar Toggle Button with Tab Counter (Liquid Glass)
             Box(
                 modifier = Modifier
                     .padding(bottom = 3.dp, end = 4.dp)
@@ -4301,7 +4308,6 @@ fun DesktopTabBar(
                 }
             }
 
-        // Center-Left: Scrollable Structured Desktop Tabs + Add Tab Button
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -4352,7 +4358,6 @@ fun DesktopTabBar(
                         )
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Top Active Accent Line
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -4437,7 +4442,6 @@ fun DesktopTabBar(
                 }
             }
 
-            // "+" New Tab Button right next to the last tab (Liquid Glass)
             val addTabInteraction = remember { MutableInteractionSource() }
             IconButton(
                 onClick = { viewModel.addNewTab(isPrivate = false) },
@@ -4544,7 +4548,6 @@ fun DesktopToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (isMobileDesktop) 4.dp else 6.dp)
             ) {
-                // 1. Left Structured Navigation Capsule (Back, Forward, Reload, Home) with Interactive Liquid Glass
                 val leftCapsuleInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
@@ -4621,7 +4624,6 @@ fun DesktopToolbar(
                     }
                 }
 
-                // 2. Center Structured Desktop Omnibox Pill with Interactive Liquid Glass
                 val desktopOmniboxInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
@@ -4690,7 +4692,6 @@ fun DesktopToolbar(
                         }
                     }
 
-                    // Desktop Zoom Scale Badge inside Omnibox (Tap to reset or open menu)
                     if (desktopZoomScale != 100 || !isCompactDesktop) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -4734,7 +4735,6 @@ fun DesktopToolbar(
                     }
                 }
 
-                // 3. Right Structured Action Dock Capsule with Interactive Liquid Glass
                 val rightCapsuleInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
@@ -4756,7 +4756,6 @@ fun DesktopToolbar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        // AdShield Guard Button
                         IconButton(onClick = onShowShield, modifier = Modifier.size(navBtnSize)) {
                             BadgedBox(
                                 badge = {
@@ -4774,7 +4773,6 @@ fun DesktopToolbar(
                             }
                         }
 
-                        // Chrome Extensions Puzzle Button (Shown on Tablet/Wide Desktop)
                         if (!isMobileDesktop) {
                             IconButton(
                                 onClick = { viewModel.setExtensionsHubVisible(true) },
@@ -4799,7 +4797,6 @@ fun DesktopToolbar(
                             }
                         }
 
-                        // 1-Tap Shortcut Bar Toggle on Desktop Toolbar
                         val isDesktopShortcutVisible by viewModel.shortcutBarVisible.collectAsState()
                         if (!isCompactDesktop) {
                             IconButton(
@@ -4817,7 +4814,6 @@ fun DesktopToolbar(
                             }
                         }
 
-                        // Always visible 1-Tap Switch back to Mobile Mode
                         IconButton(
                             onClick = {
                                 viewModel.setDisplayMode(DisplayMode.MOBILE)
@@ -4833,7 +4829,6 @@ fun DesktopToolbar(
                             )
                         }
 
-                        // Unified Structured Desktop 3-Dot Chrome Menu
                         val desktopMenuConfig = LocalConfiguration.current
                         val desktopMenuStatusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                         val desktopMenuNavBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -4863,7 +4858,6 @@ fun DesktopToolbar(
                                     .widthIn(min = 272.dp, max = 340.dp)
                                     .heightIn(max = maxDesktopMenuHeight)
                             ) {
-                                // Structured Header 1: Desktop Zoom & Viewport Controller with LiquidGlassSlider
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -5102,7 +5096,6 @@ fun DesktopBookmarkBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Zone 1: Structured Desktop Workspace Tools with Interactive Liquid Glass Pills
                 val panelPillInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
@@ -5254,7 +5247,6 @@ fun DesktopBookmarkBar(
 
                 VerticalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                // Zone 2: Customizable Quick Links with Interactive Liquid Glass Pills (tap to open, long-press to edit/disable/delete)
                 enabledQuickLinks.forEach { link ->
                     val linkInteraction = remember(link.id) { MutableInteractionSource() }
                     Row(
@@ -5287,7 +5279,6 @@ fun DesktopBookmarkBar(
                     }
                 }
 
-                // "+" button to add a new Quick Link (Liquid Glass)
                 val addQuickLinkInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
@@ -5531,10 +5522,20 @@ fun WebGuardShieldDialog(
     val adCount = blockedLogs.count { it.type == "Ad" }
     val trackerCount = blockedLogs.count { it.type == "Tracker" }
     val popupCount = blockedLogs.count { it.type == "Popup" }
+    val shieldTabs by viewModel.tabs.collectAsState()
+    val shieldAllowCapture by viewModel.allowScreenRecording.collectAsState()
+    val shieldSecurePolicy = if ((activeTab.isPrivate || shieldTabs.any { it.isPrivate }) && !shieldAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+    } else {
+        androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = shieldSecurePolicy
+        )
     ) {
         Box(
             modifier = Modifier
@@ -5610,7 +5611,6 @@ fun WebGuardShieldDialog(
                         ChromeStatTile("Anti-Detect", stealthTrapsDefused.toString(), Modifier.weight(1f))
                     }
 
-                    // Stealth Anti-AdBlock Status Card
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -5647,7 +5647,6 @@ fun WebGuardShieldDialog(
                     val currentAdBlockMode by viewModel.adBlockMode.collectAsState()
                     val openPopupsInNewTab by viewModel.openPopupsInNewTab.collectAsState()
 
-                    // Mode AdBlock Selector (Nonaktif | Seimbang [Eks-Agresif] | Agresif Baru [Ultra])
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -5694,7 +5693,6 @@ fun WebGuardShieldDialog(
                         }
                     }
 
-                    // Toggle Buka Pop-up di Tab Baru (Default Aktif + Blokir Otomatis Situs Judol)
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -5758,7 +5756,6 @@ fun WebGuardShieldDialog(
                         }
                     }
 
-                    // Custom Element Zapper & RAM Hibernation Actions
                     if (host.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -6007,10 +6004,19 @@ fun SecurityDashboardDialog(
     val privacyShieldMode by viewModel?.privacyShieldMode?.collectAsState() ?: remember { mutableStateOf(com.example.manager.PrivacyShieldMode.STANDARD) }
     val tabs by viewModel?.tabs?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
     val currentTab = tabs.find { it.id == activeTabId }
+    val dashAllowCapture by viewModel?.allowScreenRecording?.collectAsState() ?: remember { mutableStateOf(false) }
+    val dashSecurePolicy = if ((currentTab?.isPrivate == true || tabs.any { it.isPrivate }) && !dashAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+    } else {
+        androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = dashSecurePolicy
+        )
     ) {
         Box(
             modifier = Modifier
