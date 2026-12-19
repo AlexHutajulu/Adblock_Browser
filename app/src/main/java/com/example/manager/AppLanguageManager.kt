@@ -9,12 +9,6 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import java.util.Locale
 
-/**
- * 3 Supported Language Options (Strictly 3 options per specification):
- * 1. Bahasa Indonesia (Default)
- * 2. English
- * 3. Default Sistem (System Default)
- */
 enum class AppLanguage(val code: String, val displayNameRes: String) {
     INDONESIAN("id", "Bahasa Indonesia"),
     ENGLISH("en", "English"),
@@ -24,9 +18,6 @@ enum class AppLanguage(val code: String, val displayNameRes: String) {
 object AppLanguageManager {
     const val KEY_APP_LANGUAGE = "app_language_preference"
 
-    /**
-     * Applies per-app language via AndroidX AppCompatDelegate.
-     */
     fun apply(lang: AppLanguage) {
         val locales = when (lang) {
             AppLanguage.SYSTEM -> LocaleListCompat.getEmptyLocaleList()
@@ -36,19 +27,11 @@ object AppLanguageManager {
         try {
             AppCompatDelegate.setApplicationLocales(locales)
         } catch (_: Throwable) {
-            // Safe fallback in unit test environments without a running AppCompat host
+            // Ignored in unit tests without an AppCompat host.
         }
     }
 
-    /**
-     * Resolves the effective Locale to apply:
-     * - INDONESIAN -> Locale("id")
-     * - ENGLISH -> Locale.ENGLISH ("en")
-     * - SYSTEM:
-     *     - System is id / in -> Locale("id")
-     *     - System is en -> Locale.ENGLISH
-     *     - System is any other language -> Locale("id") (strict fallback to Indonesian)
-     */
+    /** Resolves unsupported system locales strictly to Indonesian ("id"). */
     fun resolveEffectiveLocale(
         language: AppLanguage,
         systemLanguageOverride: String? = null
@@ -63,16 +46,13 @@ object AppLanguageManager {
                 } else if (sysLang.startsWith("en")) {
                     Locale.forLanguageTag("en")
                 } else {
-                    // Fallback to application default (Bahasa Indonesia) for any other language
                     Locale.forLanguageTag("id")
                 }
             }
         }
     }
 
-    /**
-     * Reads the real device system language code without app-level overrides.
-     */
+    /** Reads the device system language code without app-level overrides. */
     fun getSystemLanguageCode(): String {
         return try {
             val sysConfig = Resources.getSystem().configuration
@@ -88,9 +68,6 @@ object AppLanguageManager {
         }
     }
 
-    /**
-     * Creates a localized context configured with the resolved locale.
-     */
     fun createLocalizedContext(baseContext: Context, language: AppLanguage): Context {
         val locale = resolveEffectiveLocale(language)
         Locale.setDefault(locale)
@@ -104,9 +81,6 @@ object AppLanguageManager {
         return baseContext.createConfigurationContext(config)
     }
 
-    /**
-     * Applies the resolved locale to the context, application resources, and AppCompatDelegate.
-     */
     fun applyLocale(context: Context, language: AppLanguage) {
         apply(language)
         val locale = resolveEffectiveLocale(language)

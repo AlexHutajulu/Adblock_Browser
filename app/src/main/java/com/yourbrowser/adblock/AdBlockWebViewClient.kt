@@ -16,8 +16,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-// ─── Enums & Models ───────────────────────────────────────────────────────────
-
 enum class PrivacyMode { OFF, BALANCED, AGGRESSIVE }
 
 data class AggressiveMetrics(
@@ -27,8 +25,6 @@ data class AggressiveMetrics(
     val surrogatesSpoofed: Int = 0,
     val antiAdblockDefused: Int = 0
 )
-
-// ─── AdBlockWebViewClient ─────────────────────────────────────────────────────
 
 class AdBlockWebViewClient(
     mode: PrivacyMode = PrivacyMode.BALANCED,
@@ -47,7 +43,7 @@ class AdBlockWebViewClient(
     private val surrogateCount         = AtomicInteger(0)
     private val defusedTrapsCount      = AtomicInteger(0)
 
-    // Simpan host halaman utama secara thread-safe (diupdate di onPageStarted / updateCurrentPageUrl)
+    // Updated on page start and URL changes for cross-thread access in shouldInterceptRequest.
     @Volatile
     var currentPageHost: String = ""
 
@@ -83,8 +79,6 @@ class AdBlockWebViewClient(
     private fun evictCaches() {
         cache.evictAll()
     }
-
-    // ── Public API ────────────────────────────────────────────────────────────
 
     fun setMode(m: PrivacyMode) {
         syncCleanAdEngineMode(m)
@@ -154,18 +148,13 @@ class AdBlockWebViewClient(
         antiAdblockDefused = defusedTrapsCount.get()
     )
 
-    // ── Lifecycle passthroughs ─────────────────────────────────────────────────
-
     fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
         updateCurrentPageUrl(url)
         if (url.isNullOrBlank() || currentMode.get() == PrivacyMode.OFF) return
         val host = safeHost(url)
         if (isWhitelistedHost(host) || isCriticalBypassDomain(host)) return
         view.evaluateJavascript(buildEarlyScript(host), null)
-        // Lapisan : pustaka scriptlet + pemanggilan per-aturan
-        // dari daftar filter (AbpRuleEngine), dan processor data YouTube.
-        // SAFE dicek ulang di sini karena onPageStarted tidak melewati
-        // shouldInterceptRequest.
+        // Re-check safe domains here because onPageStarted bypasses shouldInterceptRequest.
         if (!isSafeDomain(host)) {
             if (scriptletLibraryJs == null) {
                 scriptletLibraryJs = loadAssetJs(view, "adblock/scriptlet_library.js")
@@ -180,8 +169,7 @@ class AdBlockWebViewClient(
                 }
             }
         }
-        // Injeksi youtube_guard.js harus berada di luar blok !isSafeDomain(host)
-        // karena youtube.com berada di SAFE_DOMAINS, dan aktif di mode BALANCED maupun AGGRESSIVE.
+        // Run outside !isSafeDomain because youtube.com is listed in SAFE_DOMAINS.
         if (currentMode.get() != PrivacyMode.OFF && isYouTubeHost(host)) {
             if (youtubeGuardJs == null) {
                 youtubeGuardJs = loadAssetJs(view, "adblock/youtube_guard.js")
@@ -191,7 +179,6 @@ class AdBlockWebViewClient(
         }
     }
 
-    // Cache aset JS lapisan (dimuat sekali dari assets, lalu dipakai ulang).
     @Volatile private var scriptletLibraryJs: String? = null
     @Volatile private var youtubeGuardJs: String? = null
 
@@ -209,11 +196,9 @@ class AdBlockWebViewClient(
         if (url.isNullOrBlank() || mode == PrivacyMode.OFF) return
         val host = safeHost(url)
         if (isWhitelistedHost(host) || isCriticalBypassDomain(host)) return
-        // Solusi T3, T5 & Optimasi Injeksi: Gabungkan seluruh CSS kosmetik & script proteksi DOM dalam 1 evaluasi JS
+        // Combine cosmetic CSS and DOM protection scripts into a single WebView JS evaluation.
         injectUnifiedPageProtection(view, isAggressive = (mode == PrivacyMode.AGGRESSIVE))
     }
-
-    // ── Solusi T3 & T5 & Optimasi Injeksi Terpadu ──────────────────────────────
 
     fun applyCosmeticFiltering(view: WebView, isAggressive: Boolean) {
         if (currentMode.get() == PrivacyMode.OFF && !isAggressive) return
@@ -275,10 +260,7 @@ class AdBlockWebViewClient(
     }
 
     fun onReceivedError(view: WebView, request: WebResourceRequest?, error: WebResourceError?) {
-        // passthrough — tidak ada action khusus
     }
-
-    // ── Main intercept (Zero Allocation, Fast Fail, Native C++ Chromium Networking) ──
 
     fun createEmptyResponse(mimeType: String = "text/plain"): WebResourceResponse {
         return WebResourceResponse(
@@ -308,8 +290,7 @@ class AdBlockWebViewClient(
             ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
             ?.value?.lowercase(Locale.US)
 
-        // Never block safe domains (CDN, auth, Google core, streaming infra, payment, captcha),
-        // EXCEPT explicit YouTube/Google ad & ad-telemetry endpoints (/api/stats/ads, /pagead/, /ptracking, etc.)
+        // Safe domains stay unblocked except explicit YouTube/Google ad and telemetry endpoints.
         if (isSafeDomain(reqHost) && !isExplicitYouTubeAdRequest(reqHost, lower)) return null
         if (pgHost.isNotEmpty() && isWhitelistedHost(pgHost)) return null
         if (isWhitelistedHost(reqHost)) return null
@@ -343,9 +324,7 @@ class AdBlockWebViewClient(
 
         var reason = checkRules(reqHost, pgHost, lower, mode, trackerEnabled, streamBoost, resType, isFirstParty)
 
-        // Lapisan DNS AdGuard (hanya untuk third-party dan bila belum terblokir aturan lokal).
-        // Non-blocking: bila belum ada di cache, prefetch berjalan di background.
-        // Jangan timpa explicit allow rule (@@) atau memutus media stream / thumbnail konten di mode Balance.
+        // Non-blocking AdGuard DNS check for third-party requests; never override allow rules or media/thumbnails in Balanced mode.
         if (reason == null && !isFirstParty && mode != PrivacyMode.OFF) {
             val explicitlyAllowed = com.example.manager.FilterListManager.getCachedRules()
                 ?.ruleSet?.matchesAllowRule(lower, pgHost, resType) == true
@@ -360,8 +339,7 @@ class AdBlockWebViewClient(
             }
         }
 
-        // First-party yang terkena aturan umum / heuristik: JANGAN kembalikan 200 kosong,
-        // biarkan lewat (return null) agar bundle JS/CSS/gambar situs utama tidak rusak.
+        // Let first-party requests that only matched generic or heuristic rules pass so site assets stay intact.
         if (reason != null && isFirstParty && reason in FIRST_PARTY_EXEMPT_REASONS) {
             reason = null
         }
@@ -380,8 +358,6 @@ class AdBlockWebViewClient(
         } else null
     }
 
-    // ── Navigation redirect check ─────────────────────────────────────────────
-
     fun shouldBlockNavigationRedirect(url: String, mainPageUrl: String, hasGesture: Boolean): Boolean {
         if (currentMode.get() == PrivacyMode.OFF) return false
         val host = safeHost(url)
@@ -390,19 +366,18 @@ class AdBlockWebViewClient(
         if (isWhitelistedHost(host)) return false
         if (isCriticalBypassDomain(host)) return false
 
-        // Blok otomatis situs judol (judi online) meskipun ada gestur
+        // Gambling domains are blocked even on user gesture.
         if (HeuristicsEngine.isGamblingUrl(url)) {
             blockedCount.incrementAndGet()
             onBlocked?.invoke(url, "judol-popup-blocked")
             return true
         }
 
-        // Navigasi dalam situs yang sama dengan gestur user diizinkan
         val isSameSite = (host.isNotEmpty() && mainHost.isNotEmpty()) &&
             (host == mainHost || host.endsWith(".$mainHost") || mainHost.endsWith(".$host"))
         if (hasGesture && isSameSite) return false
 
-        // Blok domain iklan yang dikenal walau ada gestur (scam/slot redirect)
+        // Known ad redirect networks are blocked even on user gesture.
         val isKnownAd = REDIRECT_BLOCK_DOMAINS.any { host == it || host.endsWith(".$it") } ||
             AD_DOMAINS.any { host == it || host.endsWith(".$it") } ||
             AGGRESSIVE_DOMAINS.any { host == it || host.endsWith(".$it") } ||
@@ -415,11 +390,9 @@ class AdBlockWebViewClient(
             return true
         }
 
-        if (hasGesture) return false // legitimate cross-site navigation with user gesture
+        if (hasGesture) return false
         return false
     }
-
-    // ─── Core rule check ──────────────────────────────────────────────────────
 
     internal fun isCleanStreamingPath(lowerUrl: String): Boolean {
         val cleanPath = com.example.manager.AbpRuleEngine.extractCleanPath(lowerUrl)
@@ -532,7 +505,6 @@ class AdBlockWebViewClient(
         val adBlockActive = (mode != PrivacyMode.OFF)
         val isAggressive = (mode == PrivacyMode.AGGRESSIVE)
 
-        // 0. Endpoint iklan & telemetri iklan YouTube eksplisit (berlaku baik first-party maupun third-party)
         if (!isMediaResource && isExplicitYouTubeAdRequest(reqHost, lowerUrl)) {
             val isYtTelemetryOnly = lowerUrl.contains("/ptracking") ||
                 lowerUrl.contains("/youtubei/v1/log_event") ||
@@ -545,7 +517,6 @@ class AdBlockWebViewClient(
             }
         }
 
-        // 1. Domain iklan & pelacak eksplisit (hanya third-party)
         if (!isFirstParty) {
             if (adBlockActive && isKnownAdDomain) {
                 return "ad-domain"
@@ -557,7 +528,6 @@ class AdBlockWebViewClient(
 
         val isFirstPartyCriticalFlow = isFirstParty && isCriticalAuthOrPaymentContext(lowerUrl)
 
-        // 2. Kata kunci path iklan/pelacak eksplisit (di Balance hanya berlaku third-party)
         if (!isFirstParty && !isFirstPartyCriticalFlow) {
             if (trackerEnabled && com.example.manager.TrackerClassifier.isTrackerPath(lowerUrl)) {
                 return "tracker-keyword"
@@ -573,8 +543,6 @@ class AdBlockWebViewClient(
             return null
         }
 
-        // 3. Kemampuan eks-Aggressive kini menjadi standar di mode BALANCED (dan tetap aktif di AGGRESSIVE),
-        //    tanpa memblokir media stream atau thumbnail konten sah.
         if (!isFirstParty && AGGRESSIVE_DOMAINS.any { reqHost == it || reqHost.endsWith(".$it") }) {
             return "aggressive-ad"
         }
@@ -587,8 +555,6 @@ class AdBlockWebViewClient(
             return "heuristic-gambling"
         }
 
-        // 3b. Mode AGGRESSIVE Baru (Ultra-Aggressive): blokir jaringan iklan/popunder/push/judol tingkat lanjut
-        //     serta path iklan first-party & third-party yang lebih dalam, tetap melindungi stream video & gambar konten.
         if (isAggressive) {
             if (!isFirstParty && ULTRA_AGGRESSIVE_DOMAINS.any { reqHost == it || reqHost.endsWith(".$it") }) {
                 return "ultra-aggressive-ad"
@@ -605,7 +571,6 @@ class AdBlockWebViewClient(
             }
         }
 
-        // 4. Evaluasi AbpRuleEngine
         val effectiveResType = if (isMediaResource && !resType.isMediaFamily) {
             com.example.manager.AbpRuleEngine.ResourceType.MEDIA
         } else {
@@ -627,7 +592,7 @@ class AdBlockWebViewClient(
             }
         }
 
-        // 5. Lapisan heuristik (setelah exception ABP)
+        // Heuristics run last and never override an explicit ABP allow rule.
         if (adBlockActive) {
             val explicitlyAllowed = cachedRules?.ruleSet?.matchesAllowRule(lowerUrl, pgHost, effectiveResType) == true
             if (!explicitlyAllowed) {
@@ -661,8 +626,6 @@ class AdBlockWebViewClient(
         return false
     }
 
-    // ─── Safe domains (NEVER blocked) ────────────────────────────────────────
-
     private fun isSafeDomain(host: String): Boolean {
         if (SAFE_EXCLUSIONS.any { host == it || host.endsWith(".$it") }) return false
         return SAFE_DOMAINS.any { host == it || host.endsWith(".$it") }
@@ -678,8 +641,7 @@ class AdBlockWebViewClient(
         return whitelisted.any { n == it || n.endsWith(".$it") }
     }
 
-    // ─── Stealth CSS injection (Zero detectable ID/attribute footprint) ──────
-
+    // Store the injected style node on window instead of adding a detectable DOM id or attribute.
     private fun injectCSS(view: WebView, css: String) {
         hiddenCount.incrementAndGet()
         val escaped = css.replace("\\", "\\\\").replace("`", "\\`").replace("\${", "\\\${")
@@ -709,16 +671,12 @@ class AdBlockWebViewClient(
 })();""", null)
     }
 
-    // ─── Early script (sebelum halaman JS jalan) ──────────────────────────────
-
     private fun buildEarlyScript(hostname: String): String = buildString {
         append(EARLY_CORE_SCRIPT)
         if (hostname.contains("youtube.com") || hostname.contains("music.youtube.com")) {
             append("\n").append(YT_EARLY_SCRIPT)
         }
     }
-
-    // ─── Page script (setelah DOM siap) ───────────────────────────────────────
 
     private fun buildPageScript(hostname: String): String {
         val mode = currentMode.get()
@@ -733,14 +691,12 @@ class AdBlockWebViewClient(
         }
     }
 
-    // ─── Cosmetic CSS (Stealth offscreen & zero-opacity rather than detectable display:none) ───
-
+    // Hide elements offscreen with zero opacity instead of display:none to avoid anti-adblock checks.
     private fun buildCosmeticCSS(hostname: String): String {
         val mode = currentMode.get()
         if (mode == PrivacyMode.OFF) return ""
         val selectors = LinkedHashSet<String>()
 
-        // Mode BALANCED kini mewarisi seluruh kemampuan kosmetik dari mode Aggressive lama
         selectors.addAll(EXPLICIT_AD_SELECTORS)
         selectors.addAll(GLOBAL_COSMETIC)
         if (hostname.contains("youtube.com") || hostname.contains("music.youtube.com")) {
@@ -750,7 +706,6 @@ class AdBlockWebViewClient(
             if (hostname == domain || hostname.endsWith(".$domain")) selectors.addAll(rules)
         }
 
-        // Mode AGGRESSIVE baru menambahkan selektor ultra-agresif (banner judol, sticky ads, popunder overlays)
         if (mode == PrivacyMode.AGGRESSIVE) {
             selectors.addAll(ULTRA_AGGRESSIVE_COSMETIC)
         }
@@ -759,7 +714,7 @@ class AdBlockWebViewClient(
         if (validated.isEmpty()) return ""
 
         val ruleBody = "{ opacity:0 !important; pointer-events:none !important; max-height:1px !important; max-width:1px !important; overflow:hidden !important; position:absolute !important; left:-9999px !important; top:-9999px !important; z-index:-9999 !important; }"
-        // Satu aturan per baris agar 1 selektor tidak didukung tidak membatalkan selektor lain.
+        // Emit one rule per selector so a single unsupported selector does not invalidate the rest.
         return validated.joinToString("\n") { sel -> "$sel $ruleBody" }
     }
 
@@ -770,8 +725,6 @@ class AdBlockWebViewClient(
         return rules.joinToString(",\n") +
             " { display:none !important; visibility:hidden !important; pointer-events:none !important; }"
     }
-
-    // ─── Stealth Surrogate & Empty Response Builder ───────────────────────────
 
     fun emptyResponse(uri: Uri?, acceptHeader: String?): WebResourceResponse {
         val fullUrl = uri?.toString().orEmpty().lowercase(Locale.US)
@@ -859,7 +812,7 @@ class AdBlockWebViewClient(
             }
         }
 
-        // Return 200 OK for all surrogates (JS, GIF, JSON, CSS) so <script onerror> and <img onerror> NEVER fire
+        // Return 200 OK for surrogates so script and image onerror anti-adblock checks do not trigger.
         val statusCode = if (body.isEmpty()) 204 else 200
         val reasonPhrase = if (body.isEmpty()) "No Content" else "OK"
         val headers = mapOf(
@@ -899,10 +852,8 @@ class AdBlockWebViewClient(
     private fun normalizeHost(h: String) = h.trim().lowercase(Locale.US).removePrefix("www.")
     private fun safeHost(url: String?) = runCatching { Uri.parse(url ?: "").host?.lowercase(Locale.US).orEmpty() }.getOrDefault("")
 
-    // ─── Rule sets & Stealth Surrogates ────────────────────────────────────────
-
     companion object {
-        // Singleton array byte kosong untuk menghindari alokasi objek berulang di shouldInterceptRequest
+        // Reused empty buffer to avoid per-request allocations in shouldInterceptRequest.
         private val EMPTY_BYTES = ByteArray(0)
 
         private val FIRST_PARTY_EXEMPT_REASONS: Set<String> = setOf(
@@ -934,7 +885,7 @@ class AdBlockWebViewClient(
             "div[id^='ob_holder']"
         )
 
-        // 43-byte valid 1x1 transparent GIF (prevents <img onerror="adblockDetected()">)
+        // 43-byte transparent 1x1 GIF so image onerror adblock detectors do not fire.
         val TRANSPARENT_1X1_GIF: ByteArray = java.util.Base64.getDecoder().decode(
             "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
         )
@@ -1264,8 +1215,6 @@ class AdBlockWebViewClient(
             "propellerads.com", "adsterra.com", "popads.net"
         )
 
-        // ─── Cosmetic selectors ──────────────────────────────────────────────
-
         private val GLOBAL_COSMETIC = setOf(
             "ins.adsbygoogle",
             "[data-ad-unit]", "[data-google-query-id]", "[data-adsbygoogle-status]",
@@ -1323,8 +1272,6 @@ class AdBlockWebViewClient(
             "img[src*='banner-slot']", "img[src*='iklan-slot']", "img[alt*='slot gacor']",
             "img[alt*='judi slot']", "img[alt*='rtp slot']", "img[alt*='maxwin']"
         )
-
-        // ─── Stealth Early Script (Native Cloaking + Bait Dimension Spoof + SDK Stubs) ───
 
         val EARLY_CORE_SCRIPT = """
 (function(){
@@ -1550,8 +1497,6 @@ class AdBlockWebViewClient(
 })();
         """.trimIndent()
 
-        // ─── Anti-AdBlock Modal / Wall Neutralizer ────────────────────────────
-
         internal val PROTECTED_DIALOG_KEYWORDS = listOf(
             "login", "signin", "sign-in", "sign in", "signup", "sign-up", "sign up",
             "register", "auth", "oauth", "password", "otp", "verification", "verify",
@@ -1712,8 +1657,6 @@ class AdBlockWebViewClient(
   }).observe(document.documentElement,{childList:true,subtree:true});
 })();
         """.trimIndent()
-
-        // ─── Base cleanup script ──────────────────────────────────────────────
 
         internal val BASE_CLEANUP_AD_DOMAINS = setOf(
             "doubleclick.net",
@@ -1923,8 +1866,6 @@ class AdBlockWebViewClient(
 
         internal val BASE_CLEANUP_SCRIPT: String = buildBaseCleanupScript(aggressive = false)
 
-        // ─── YouTube skip script ───────────────────────────────────────────────
-
         internal val YT_PAGE_SCRIPT = """
 (function(){
   if(window.__AlexYTSkip) return;
@@ -1977,8 +1918,6 @@ class AdBlockWebViewClient(
     .observe(document.documentElement,{childList:true,subtree:true});
 })();
         """.trimIndent()
-
-        // ─── Visual Ad Killer (Stealth Offscreen + Idle-Debounced) ─────────────
 
         fun buildVisualAdKiller(aggressive: Boolean): String = """
 (function(){
@@ -2147,8 +2086,6 @@ class AdBlockWebViewClient(
   }).observe(document.documentElement,{childList:true,subtree:true});
 })();
         """.trimIndent()
-
-        // ─── Interactive Custom Element Zapper Script ─────────────────────────
 
         fun buildElementZapperToggleScript(enable: Boolean, sessionToken: String = ""): String {
             val quotedToken = org.json.JSONObject.quote(sessionToken)

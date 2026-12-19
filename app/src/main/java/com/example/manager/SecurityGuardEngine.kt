@@ -298,7 +298,6 @@ object SecurityGuardEngine {
         }
 
         if (phishingProtectionEnabled) {
-            // 1. Known phishing & malware domain list
             if (KNOWN_PHISHING_AND_MALWARE_DOMAINS.any { host == it || host.endsWith(".$it") }) {
                 threatsBlockedCounter.incrementAndGet()
                 return SecurityThreatAssessment(
@@ -311,7 +310,6 @@ object SecurityGuardEngine {
                 )
             }
 
-            // 2. IDN Homograph / Punycode Spoofing (selective homograph & brand-spoof detection)
             if (isSuspiciousIdnHomograph(host)) {
                 threatsBlockedCounter.incrementAndGet()
                 return SecurityThreatAssessment(
@@ -324,7 +322,6 @@ object SecurityGuardEngine {
                 )
             }
 
-            // 3. Brand Impersonation / Typosquatting Check with strict dot-boundary domain verification
             val compactHost = host.replace("-", "").replace(".", "")
             for ((spoofKeyword, officialDomain) in BRAND_IMPERSONATION_TARGETS) {
                 if (compactHost.contains(spoofKeyword) && !isSameOrSubdomainOf(host, officialDomain)) {
@@ -340,7 +337,6 @@ object SecurityGuardEngine {
                 }
             }
 
-            // 4. High-risk TLD combined with deceptive auth/banking/giveaway keywords
             val hasHighRiskTld = HIGH_RISK_TLDS.any { host.endsWith(it) }
             val lowerUrl = url.lowercase(Locale.US)
             val matchedKeyword = DECEPTIVE_AUTH_KEYWORDS.firstOrNull { lowerUrl.contains(it) }
@@ -357,7 +353,6 @@ object SecurityGuardEngine {
             }
         }
 
-        // 5. Strict HTTPS-Only warning if connection is still plain HTTP on non-local host
         if (httpsOnlyEnabled && url.startsWith("http://", ignoreCase = true) && !isLocalOrPrivateAddress(host)) {
             return SecurityThreatAssessment(
                 url = url,
@@ -758,19 +753,17 @@ object SecurityGuardEngine {
             return true
         }
 
-        // Reject single-integer IP (e.g. 2130706433) or hex IP (0x7f000001) or octal-dotted IP (0177.0.0.1)
+        // Reject single-integer, hex, and octal-dotted IP encodings (e.g. 2130706433, 0x7f000001, 0177.0.0.1).
         if (clean.all { it.isDigit() } || clean.startsWith("0x")) {
             return true
         }
         val dotParts = clean.split('.')
         if (dotParts.size == 4 && dotParts.all { it.isNotEmpty() && it.all { ch -> ch.isDigit() || ch in 'a'..'f' || ch == 'x' } }) {
             if (!isIpv4Literal(clean)) {
-                // 4 numeric/hex/octal parts that fail strict decimal IPv4 validation (e.g. 0177.0.0.1)
                 return true
             }
         }
 
-        // Check IPv6 literals ONLY when the host actually contains ':'
         if (isIpv6Literal(clean)) {
             val noZone = clean.substringBefore('%')
             if (noZone == "::1" ||
@@ -799,7 +792,6 @@ object SecurityGuardEngine {
             }
         }
 
-        // Check IPv4 private/reserved ranges ONLY when the host is a 4-octet decimal IPv4 literal
         if (isIpv4Literal(clean)) {
             val octets = dotParts.map { it.toInt() }
             val b0 = octets[0]
@@ -906,9 +898,8 @@ object SecurityGuardEngine {
                 android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(trimmed))
             }
 
-            // Force ACTION_VIEW only — block arbitrary actions like ACTION_DELETE, ACTION_CALL, ACTION_SEND, or custom actions
+            // Restrict external intents to ACTION_VIEW and CATEGORY_BROWSABLE with no extras or URI permission flags.
             parsed.action = android.content.Intent.ACTION_VIEW
-            // SECURITY FIX: Strip all custom categories and enforce only CATEGORY_BROWSABLE
             val existingCategories = parsed.categories?.toList().orEmpty()
             for (cat in existingCategories) {
                 if (cat != android.content.Intent.CATEGORY_BROWSABLE) {
@@ -919,23 +910,20 @@ object SecurityGuardEngine {
             parsed.component = null
             parsed.selector = null
             parsed.clipData = null
-            // SECURITY FIX: Strip all extras from intent URI to prevent intent extra injection into external apps
             parsed.replaceExtras(android.os.Bundle())
 
-            // Strip all URI permission flags and dangerous activity launch flags
             val forbiddenFlags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                 android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
                 android.content.Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             parsed.flags = parsed.flags and forbiddenFlags.inv()
 
-            // Block targeting our own application package (prevents internal loop / confused deputy)
+            // Reject intents targeting our own package to prevent confused-deputy loops.
             val targetPkg = parsed.`package`
             if (!targetPkg.isNullOrBlank() && targetPkg.equals(context.packageName, ignoreCase = true)) {
                 return null
             }
 
-            // Validate embedded data URI scheme inside parsed intent://
             val dataUri = parsed.data
             if (dataUri != null) {
                 val dataScheme = dataUri.scheme?.lowercase(Locale.US).orEmpty()
@@ -1000,13 +988,20 @@ object SecurityGuardEngine {
         val authority = uri.authority?.lowercase(Locale.US)?.trim().orEmpty()
         if (authority.isEmpty()) return false
 
+        // Strip Android multi-user <userId>@ authority prefix before checking self-package providers.
+        val normalizedAuthority = authority.substringAfterLast('@').trim()
+        if (normalizedAuthority.isEmpty()) return false
+
         val pkgLower = context.packageName.lowercase(Locale.US)
-        if (authority == "$pkgLower.fileprovider" ||
-            authority == "$pkgLower.renderconfig" ||
-            authority == pkgLower ||
-            authority.startsWith("$pkgLower.")
-        ) {
-            return false
+        val authoritiesToCheck = listOf(authority, normalizedAuthority)
+        for (auth in authoritiesToCheck) {
+            if (auth == "$pkgLower.fileprovider" ||
+                auth == "$pkgLower.renderconfig" ||
+                auth == pkgLower ||
+                auth.startsWith("$pkgLower.")
+            ) {
+                return false
+            }
         }
 
         val rawPath = uri.path?.lowercase(Locale.US).orEmpty()

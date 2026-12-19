@@ -2,11 +2,7 @@ package com.example.manager
 
 import java.util.Locale
 
-/**
- * Klasifikasi domain dan path pelacak yang dipakai bersama oleh
- * AdBlockWebViewClient dan ServiceWorker controller agar keputusan
- * "tracker vs ad" konsisten di kedua jalur.
- */
+/** Shared tracker classifier used by both WebView and ServiceWorker interception paths. */
 object TrackerClassifier {
 
     val TRACKER_DOMAINS: Set<String> = setOf(
@@ -51,7 +47,7 @@ object TrackerClassifier {
         "stats.wp.com"
     )
 
-    // Path pelacak yang spesifik (tidak boleh terlalu pendek seperti "/tr/").
+    // Keep patterns specific; short substrings like "/tr/" cause false positives.
     val TRACKER_PATH_PATTERNS: List<String> = listOf(
         "/ptracking",
         "/youtubei/v1/log_event",

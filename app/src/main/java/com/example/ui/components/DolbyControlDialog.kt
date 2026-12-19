@@ -75,50 +75,64 @@ fun DolbyControlDialog(
     val visionMode by viewModel.dolbyVisionMode.collectAsState()
     val capabilities by viewModel.dolbyDeviceCapabilities.collectAsState()
 
+    val dolbyTabs by viewModel.tabs.collectAsState()
+    val dolbyAllowCapture by viewModel.allowScreenRecording.collectAsState()
+    val dolbySecurePolicy = if (dolbyTabs.any { it.isPrivate } && !dolbyAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+    } else {
+        androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = dolbySecurePolicy
+        )
     ) {
-        Box(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .widthIn(max = 560.dp)
-                .heightIn(max = 680.dp)
-                .interactiveLiquidGlass(
-                    isActive = false,
-                    shape = RoundedCornerShape(28.dp),
-                    isDark = isDark,
-                    elevation = 14.dp
-                )
-                .padding(20.dp)
+                .heightIn(max = 680.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            ),
+            shadowElevation = 6.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         val isAnyVerifiedActive = (atmosEnabled && capabilities.canEnableAtmos) ||
                             (visionEnabled && capabilities.canEnableDolbyVision)
                         DolbyAnimatedWaveBadge(isActive = isAnyVerifiedActive)
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Dolby Atmos & Dolby Vision",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp
+                                    fontSize = 17.sp
                                 ),
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = when {
@@ -130,37 +144,28 @@ fun DolbyControlDialog(
                                         "Pemrosesan Dolby Native Nonaktif"
                                 },
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    val closeInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .interactiveLiquidGlass(
-                                interactionSource = closeInteraction,
-                                shape = CircleShape,
-                                elevation = 2.dp
-                            )
-                            .clickable(
-                                interactionSource = closeInteraction,
-                                indication = null,
-                                onClick = onDismiss
-                            ),
-                        contentAlignment = Alignment.Center
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Tutup",
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                // Hardware Compatibility Detector Card
                 DolbyHardwareDetectorCard(
                     capabilities = capabilities,
                     onRescan = {
@@ -173,7 +178,6 @@ fun DolbyControlDialog(
                     }
                 )
 
-                // Dolby Atmos Card
                 DolbyAtmosControlCard(
                     enabled = atmosEnabled && capabilities.canEnableAtmos,
                     canEnable = capabilities.canEnableAtmos,
@@ -192,7 +196,6 @@ fun DolbyControlDialog(
                     }
                 )
 
-                // Dolby Vision Card
                 DolbyVisionControlCard(
                     enabled = visionEnabled && capabilities.canEnableDolbyVision,
                     canEnable = capabilities.canEnableDolbyVision,
@@ -220,39 +223,25 @@ fun DolbyAnimatedWaveBadge(
     isActive: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val pulse by animateFloatAsState(
-        targetValue = if (isActive) 1.04f else 0.94f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "dolby_pulse"
-    )
-
     Box(
         modifier = modifier
             .size(44.dp)
-            .graphicsLayer {
-                scaleX = pulse
-                scaleY = pulse
-            }
             .clip(CircleShape)
             .background(
-                brush = Brush.linearGradient(
-                    colors = if (isActive) {
-                        listOf(Color(0xFF0B57D0), Color(0xFF7046FF))
-                    } else {
-                        listOf(Color(0xFF475569), Color(0xFF334155))
-                    }
-                )
+                if (isActive) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceContainerHighest
             )
-            .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                CircleShape
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = if (isActive) Icons.Default.GraphicEq else Icons.Default.SpatialAudioOff,
             contentDescription = "Status Dolby",
-            tint = Color.White,
+            tint = if (isActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(22.dp)
         )
     }
@@ -343,14 +332,12 @@ fun DolbyHardwareDetectorCard(
             }
         }
 
-        // Status Baris 1: Dolby Atmos
         HardwareStatusBadgeRow(
             title = "Status Perangkat Dolby Atmos",
             badgeText = capabilities.atmosHardwareBadge,
             isNativeSupported = capabilities.isNativeAtmosSupported
         )
 
-        // Status Baris 2: Dolby Vision
         HardwareStatusBadgeRow(
             title = "Status Perangkat Dolby Vision / HDR",
             badgeText = capabilities.visionHardwareBadge,

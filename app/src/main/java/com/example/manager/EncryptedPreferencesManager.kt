@@ -5,8 +5,6 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.example.security.KeystoreCrypto
-import com.example.security.SecurePreferences
 
 object EncryptedPreferencesManager {
     private const val TAG = "EncryptedPreferencesManager"
@@ -14,50 +12,71 @@ object EncryptedPreferencesManager {
     
     @Volatile
     private var prefsInstance: SharedPreferences? = null
-    
+
+    @Volatile
+    private var fallbackInstance: InMemorySharedPreferences? = null
+
+    @Volatile
+    var isStrongBoxBacked: Boolean = false
+        private set
+
+    fun isPersistentBacked(prefs: SharedPreferences): Boolean =
+        prefs !is InMemorySharedPreferences
+
+    fun getPersistentPreferencesOrThrow(context: Context): SharedPreferences {
+        val prefs = getPreferences(context)
+        if (!isPersistentBacked(prefs)) {
+            throw IllegalStateException("Persistent hardware-backed EncryptedSharedPreferences unavailable")
+        }
+        return prefs
+    }
+
+    private fun buildHardwareMasterKey(appContext: Context): Pair<MasterKey, Boolean> {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            try {
+                val strongBoxKey = MasterKey.Builder(appContext)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .setRequestStrongBoxBacked(true)
+                    .build()
+                return strongBoxKey to strongBoxKey.isStrongBoxBacked
+            } catch (e: Exception) {
+                Log.i(TAG, "StrongBox hardware module unavailable on this device, using TEE Keystore: ${e.message}")
+            }
+        }
+        val teeKey = MasterKey.Builder(appContext)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return teeKey to teeKey.isStrongBoxBacked
+    }
+
     fun getPreferences(context: Context): SharedPreferences {
-        return prefsInstance ?: synchronized(this) {
-            prefsInstance ?: run {
-                val appContext = context.applicationContext ?: context
-                val secureInstance: SharedPreferences? = if (KeystoreCrypto.isKeystoreAvailable()) {
-                    try {
-                        val sp = SecurePreferences.getInstance(appContext)
-                        migrateFromEncryptedSharedPreferencesIfNeeded(appContext, sp)
-                        migrateLegacyPreferencesIfNeeded(appContext, sp)
-                        sp
-                    } catch (e: Throwable) {
-                        Log.w(TAG, "SecurePreferences unavailable, checking fallback: ${e.message}")
-                        null
-                    }
-                } else {
-                    null
-                }
+        prefsInstance?.let { return it }
+        return synchronized(this) {
+            prefsInstance?.let { return@synchronized it }
+            val appContext = context.applicationContext ?: context
+            val encrypted: SharedPreferences? = try {
+                val (masterKey, strongBoxActive) = buildHardwareMasterKey(appContext)
+                isStrongBoxBacked = strongBoxActive
 
-                val instance = secureInstance ?: run {
-                    val encrypted: SharedPreferences? = try {
-                        val masterKey = MasterKey.Builder(appContext)
-                            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                            .build()
-
-                        EncryptedSharedPreferences.create(
-                            appContext,
-                            PREFS_NAME,
-                            masterKey,
-                            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                        )
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Hardware keystore unavailable, using in-memory preferences only (nothing persisted): ${e.message}")
-                        null
-                    }
-                    val fallback = encrypted ?: InMemorySharedPreferences()
-                    if (encrypted != null) {
-                        migrateLegacyPreferencesIfNeeded(appContext, fallback)
-                    }
-                    fallback
-                }
-                prefsInstance = instance
-                instance
+                EncryptedSharedPreferences.create(
+                    appContext,
+                    PREFS_NAME,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                )
+            } catch (e: Exception) {
+                isStrongBoxBacked = false
+                Log.w(TAG, "Hardware keystore unavailable, using in-memory preferences only (nothing persisted): ${e.message}")
+                null
+            }
+            if (encrypted != null) {
+                migrateLegacyPreferencesIfNeeded(appContext, encrypted)
+                prefsInstance = encrypted
+                encrypted
+            } else {
+                // Do not latch fallback into prefsInstance so transient Keystore faults recover on subsequent calls.
+                fallbackInstance ?: InMemorySharedPreferences().also { fallbackInstance = it }
             }
         }
     }
@@ -166,61 +185,29 @@ object EncryptedPreferencesManager {
         }
     }
 
-    internal fun migrateFromEncryptedSharedPreferencesIfNeeded(appContext: Context, targetPrefs: SharedPreferences) {
-        try {
-            if (targetPrefs.getBoolean("__secure_prefs_migrated_v2__", false)) return
-            val masterKey = MasterKey.Builder(appContext)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            val legacy = EncryptedSharedPreferences.create(
-                appContext,
-                PREFS_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-            val allEntries = legacy.all
-            if (allEntries.isNotEmpty()) {
-                val editor = targetPrefs.edit()
-                for ((k, v) in allEntries) {
-                    if (targetPrefs.contains(k)) continue
-                    when (v) {
-                        is String -> editor.putString(k, v)
-                        is Boolean -> editor.putBoolean(k, v)
-                        is Int -> editor.putInt(k, v)
-                        is Long -> editor.putLong(k, v)
-                        is Float -> editor.putFloat(k, v)
-                        is Set<*> -> {
-                            @Suppress("UNCHECKED_CAST")
-                            (v as? Set<String>)?.let { editor.putStringSet(k, it) }
-                        }
-                    }
-                }
-                editor.putBoolean("__secure_prefs_migrated_v2__", true)
-                val committed = editor.commit()
-                if (committed) {
-                    Log.i(TAG, "Successfully migrated ${allEntries.size} entries from EncryptedSharedPreferences to SecurePreferences")
-                }
-            } else {
-                targetPrefs.edit().putBoolean("__secure_prefs_migrated_v2__", true).apply()
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Legacy EncryptedSharedPreferences migration note: ${e.message}")
-        }
-    }
-
     internal fun migrateLegacyPreferencesIfNeeded(appContext: Context, targetPrefs: SharedPreferences) {
         try {
             if (targetPrefs.getBoolean("__legacy_prefs_migrated_v1__", false)) return
             val legacyNames = listOf("alex_browser_prefs", "website_permissions_prefs", "custom_js_toolbar_prefs")
             val editor = targetPrefs.edit()
             var migratedAny = false
+            val securitySensitiveLegacyDenyKeys = setOf(
+                "pq_script_signing_enforced",
+                "strict_quantum_tls_enabled",
+                "installed_extensions_pq_sig_v1",
+                "custom_js_scripts_pq_sig_v1",
+                "db_passphrase_pq_envelope_v1",
+                "pq_vault_kem_priv_v1",
+                "pq_vault_sig_priv_v1",
+                "pq_vault_key_epoch_v1",
+                "hw_pipe_token"
+            )
             for (legacyName in legacyNames) {
                 val legacy = appContext.getSharedPreferences(legacyName, Context.MODE_PRIVATE)
                 val allEntries = legacy.all
                 if (allEntries.isNotEmpty()) {
                     for ((k, v) in allEntries) {
-                        if (targetPrefs.contains(k)) continue
+                        if (targetPrefs.contains(k) || k in securitySensitiveLegacyDenyKeys) continue
                         when (v) {
                             is String -> editor.putString(k, v)
                             is Boolean -> editor.putBoolean(k, v)

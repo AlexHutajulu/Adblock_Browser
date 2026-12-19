@@ -20,7 +20,6 @@ enum class PrivacyShieldMode {
 }
 
 class SettingsManager(private val context: Context) {
-    // AUDIT FIX: CWE-312 - Use encrypted preferences instead of plaintext
     private val prefs: SharedPreferences
         get() = EncryptedPreferencesManager.getPreferences(context)
 
@@ -46,14 +45,14 @@ class SettingsManager(private val context: Context) {
         private const val KEY_PREVENT_WEBRTC_LEAK = "prevent_webrtc_leak"
         private const val KEY_STRICT_WEBRTC_MODE = "strict_webrtc_mode"
         private const val KEY_CLEAR_COOKIES_ON_EXIT = "clear_cookies_on_exit"
+        private const val KEY_STRICT_QUANTUM_TLS = "strict_quantum_tls_enabled"
+        private const val KEY_PQ_SCRIPT_SIGNING = "pq_script_signing_enforced"
         
-        // Counters
         private const val KEY_TRACKER_COOKIES_BLOCKED = "tracker_cookies_blocked"
         private const val KEY_FINGERPRINTING_BLOCKED = "fingerprinting_blocked"
         private const val KEY_THIRD_PARTY_COOKIES_BLOCKED = "third_party_cookies_blocked"
     }
 
-    // --- Counters (Atomic in-memory + async EncryptedSharedPreferences persistence) ---
     private val trackerCookiesAtomic by lazy {
         java.util.concurrent.atomic.AtomicLong(prefs.getLong(KEY_TRACKER_COOKIES_BLOCKED, 0L))
     }
@@ -103,7 +102,6 @@ class SettingsManager(private val context: Context) {
         prefs.edit().putLong(KEY_THIRD_PARTY_COOKIES_BLOCKED, next).apply()
     }
 
-    // --- Privacy Features ---
     var privacyShieldMode: PrivacyShieldMode
         get() {
             val name = prefs.getString(KEY_PRIVACY_SHIELD_MODE, PrivacyShieldMode.STANDARD.name) ?: PrivacyShieldMode.STANDARD.name
@@ -123,13 +121,19 @@ class SettingsManager(private val context: Context) {
         get() = prefs.getBoolean(KEY_CLEAR_COOKIES_ON_EXIT, false)
         set(value) = prefs.edit().putBoolean(KEY_CLEAR_COOKIES_ON_EXIT, value).apply()
 
+    var strictQuantumTlsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_STRICT_QUANTUM_TLS, false)
+        set(value) = prefs.edit().putBoolean(KEY_STRICT_QUANTUM_TLS, value).apply()
+
+    var pqScriptSigningEnforced: Boolean
+        get() = prefs.getBoolean(KEY_PQ_SCRIPT_SIGNING, true)
+        set(value) = prefs.edit().putBoolean(KEY_PQ_SCRIPT_SIGNING, value).apply()
+
     var isBackgroundPlaybackEnabled: Boolean
-        get() = prefs.getBoolean(KEY_BACKGROUND_PLAYBACK, true) // Default ON per requirements
+        get() = prefs.getBoolean(KEY_BACKGROUND_PLAYBACK, true)
         set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_PLAYBACK, value).apply()
 
-    // SECURITY FIX (audit 2026-10-26): secure by default. FLAG_SECURE is set
-    // in MainActivity when this is false, so screenshots / screen recording
-    // are blocked unless the user explicitly opts in.
+    // Defaults to false so incognito screens remain protected by FLAG_SECURE unless opted in.
     var allowScreenRecording: Boolean
         get() = prefs.getBoolean(KEY_ALLOW_SCREEN_RECORDING, false)
         set(value) = prefs.edit().putBoolean(KEY_ALLOW_SCREEN_RECORDING, value).apply()
@@ -164,7 +168,6 @@ class SettingsManager(private val context: Context) {
             val defaultMode = if (isTablet) DisplayMode.DESKTOP.name else DisplayMode.MOBILE.name
             val name = prefs.getString(KEY_DISPLAY_MODE, defaultMode) ?: defaultMode
             
-            // Migration from old modes
             if (name == "DESKTOP_1" || name == "DESKTOP_2") {
                 prefs.edit().putString(KEY_DISPLAY_MODE, DisplayMode.DESKTOP.name).apply()
                 return DisplayMode.DESKTOP
@@ -233,7 +236,6 @@ class SettingsManager(private val context: Context) {
         prefs.edit().remove("adblock_disabled_domains").apply()
     }
 
-    // --- Custom Element Zapper Rules per Domain (JSON with legacy delimiter fallback) ---
     fun getCustomZapperRules(domain: String): List<String> {
         val normalized = domain.lowercase().trim().removePrefix("www.")
         if (normalized.isBlank()) return emptyList()
@@ -316,8 +318,8 @@ class SettingsManager(private val context: Context) {
         set(value) = prefs.edit().putBoolean("pref_autofill_v1", value).apply()
 
     var liquidGlassEnabled: Boolean
-        get() = prefs.getBoolean("liquid_glass_enabled_v3", true)
-        set(value) = prefs.edit().putBoolean("liquid_glass_enabled_v3", value).apply()
+        get() = prefs.getBoolean("liquid_glass_enabled_v4", false)
+        set(value) = prefs.edit().putBoolean("liquid_glass_enabled_v4", value).apply()
 
     var dolbyAtmosEnabled: Boolean
         get() = prefs.getBoolean("dolby_atmos_enabled_v2", false)

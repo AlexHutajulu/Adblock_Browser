@@ -1,7 +1,5 @@
 package com.example.devtools
 
-import kotlinx.coroutines.flow.asStateFlow
-
 enum class DevToolsTab {
     ELEMENTS,
     CONSOLE,
@@ -130,7 +128,7 @@ class DevToolsStateController(
     private val maxConsoleEntriesPerSecond: Int = 60
 ) {
     private val _states = kotlinx.coroutines.flow.MutableStateFlow<Map<String, DevToolsState>>(emptyMap())
-    val states: kotlinx.coroutines.flow.StateFlow<Map<String, DevToolsState>> = _states.asStateFlow()
+    val states: kotlinx.coroutines.flow.StateFlow<Map<String, DevToolsState>> = _states
 
     private val consoleRateLock = Any()
     private var consoleWindowStartMs = 0L

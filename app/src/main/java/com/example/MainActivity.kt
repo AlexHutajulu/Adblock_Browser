@@ -43,7 +43,6 @@ class MainActivity : AppCompatActivity() {
     private var mFilePathCallback: ValueCallback<Array<Uri>>? = null
     private var mCameraPhotoUri: Uri? = null
 
-    // Register file-picking callback for WebView media and document uploads
     private val mFilePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -85,7 +84,7 @@ class MainActivity : AppCompatActivity() {
     private fun createTempImageFileUri(): Uri? {
         return try {
             val baseDir = externalCacheDir ?: cacheDir
-            // Sesuaikan langsung dengan path="camera" di res/xml/file_paths.xml
+            // Must match path="camera" in res/xml/file_paths.xml.
             val relativeCameraDir = java.io.File(baseDir, "camera").apply {
                 if (!exists()) mkdirs()
             }
@@ -133,27 +132,30 @@ class MainActivity : AppCompatActivity() {
         }
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
 
-        // Initialize WebView Safe Browsing runtime engine if supported
         com.example.manager.SecurityGuardEngine.initSafeBrowsingIfSupported(applicationContext)
+        // Always purge any orphaned disk-backed incognito WebView profile on cold start before attaching WebViews.
+        com.example.manager.SecurityGuardEngine.purgeIncognitoWebViewProfile()
 
-        // Install AdBlock ServiceWorker interceptor before WebView content starts
+        // Must be installed before any WebView loads content.
         com.example.manager.AdBlockServiceWorker.install()
 
-        // Initialize disk-backed Favicon cache and DNS filter asynchronously off the UI thread
-        val initialDnsLayerEnabled = com.example.manager.SettingsManager(this).adguardDnsLayerEnabled
+        val initialSettings = com.example.manager.SettingsManager(this)
+        val initialDnsLayerEnabled = initialSettings.adguardDnsLayerEnabled
+        val initialStrictQuantumTls = initialSettings.strictQuantumTlsEnabled
+        com.example.crypto.QuantumTlsHardening.setStrictTls13Mode(initialStrictQuantumTls)
         lifecycleScope.launch(Dispatchers.IO) {
             com.example.manager.FaviconStore.init(applicationContext)
             com.yourbrowser.adblock.AdGuardDnsFilter.setEnabled(initialDnsLayerEnabled)
+            com.example.crypto.QuantumKeyVault.initializeAndRefreshPosture(applicationContext)
         }
 
-        // Construct standard Android ViewModel
         viewModel = ViewModelProvider(this)[BrowserViewModel::class.java]
         com.example.manager.AppLanguageManager.applyLocale(this, viewModel.appLanguage.value)
         if (savedInstanceState == null) {
             handleIncomingBrowserIntent(intent)
         }
 
-        // Start TabPersistenceService to track if the application is swiped away/killed from recent task manager
+        // Tracks app swipe-away from Recents to manage tab persistence and media notifications.
         try {
             startService(android.content.Intent(this, com.example.manager.TabPersistenceService::class.java))
         } catch (e: SecurityException) {
@@ -181,24 +183,21 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Read settings theme choices dynamically
             val currentTheme by viewModel.appTheme.collectAsState()
             val liquidGlassEnabled by viewModel.liquidGlassEnabled.collectAsState()
             val allowScreenRecording by viewModel.allowScreenRecording.collectAsState()
             val tabs by viewModel.tabs.collectAsState()
             val activeTabId by viewModel.activeTabId.collectAsState()
-            val isIncognitoActive = remember(tabs, activeTabId) {
-                tabs.find { it.id == activeTabId }?.isPrivate == true
+            val hasIncognitoTab = remember(tabs, activeTabId) {
+                tabs.any { it.isPrivate }
             }
             val systemDark = isSystemInDarkTheme()
             
-            LaunchedEffect(allowScreenRecording, isIncognitoActive) {
-                // Pastikan FLAG_SECURE selalu dibersihkan pada build debug / AI Studio Streaming Preview
-                // dan pada tab reguler agar stream VirtualDisplay tidak pernah menjadi blackscreen.
+            LaunchedEffect(allowScreenRecording, hasIncognitoTab) {
+                // Enforce FLAG_SECURE whenever any incognito tab exists (including tab bars/sidebars) unless user opted out.
                 val shouldBlockCapture = !BuildConfig.DEBUG &&
-                    isIncognitoActive &&
-                    !allowScreenRecording &&
-                    !com.example.manager.DolbyMediaEngine.isRunningOnVirtualOrStreamingDevice()
+                    hasIncognitoTab &&
+                    !allowScreenRecording
                 if (shouldBlockCapture) {
                     window.setFlags(
                         android.view.WindowManager.LayoutParams.FLAG_SECURE,
@@ -224,7 +223,7 @@ class MainActivity : AppCompatActivity() {
                     liquidGlassEnabled = liquidGlassEnabled
                 ) {
                     Scaffold(modifier = Modifier.fillMaxSize()) { _ ->
-                        // Custom state based navigation for bulletproof WebView lifecycle management
+                        // Keep BrowserScreen mounted behind Settings so pooled WebViews survive route switches.
                         var currentRoute by remember {
                             mutableStateOf(
                                 if (!viewModel.isColdStartCompleted) NavigationRoute.SPLASH else NavigationRoute.BROWSER
@@ -235,7 +234,7 @@ class MainActivity : AppCompatActivity() {
                             NavigationRoute.SPLASH -> {
                                 SplashScreen(
                                     onTimeout = {
-                                        viewModel.isColdStartCompleted = true // Tandai bahwa splash sudah selesai untuk sesi RAM ini
+                                        viewModel.isColdStartCompleted = true
                                         currentRoute = NavigationRoute.BROWSER
                                     }
                                 )
@@ -379,7 +378,6 @@ class MainActivity : AppCompatActivity() {
         filePathCallback: ValueCallback<Array<Uri>>?,
         fileChooserParams: WebChromeClient.FileChooserParams?
     ) {
-        // Cancel previous pending callback if any
         mFilePathCallback?.onReceiveValue(null)
         mFilePathCallback = filePathCallback
 
@@ -456,7 +454,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        // Clear cookies only when the Activity is genuinely finishing (not on rotation / config change)
+        // Clear cookies only on a real finish, not on configuration changes.
         try {
             if (isFinishing && !isChangingConfigurations) {
                 if (::viewModel.isInitialized) {
@@ -469,6 +467,7 @@ class MainActivity : AppCompatActivity() {
                         wv.safeDestroy()
                     }
                 }
+                com.example.manager.SecurityGuardEngine.purgeIncognitoWebViewProfile()
                 val settingsManager = com.example.manager.SettingsManager(this)
                 if (settingsManager.clearCookiesOnExit) {
                     android.webkit.CookieManager.getInstance().removeAllCookies { success ->
@@ -479,8 +478,8 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                     }
-                    android.webkit.CookieManager.getInstance().flush() // Ensure written to disk
-                    android.webkit.WebStorage.getInstance().deleteAllData() // Clear cache/storage too for safety
+                    android.webkit.CookieManager.getInstance().flush()
+                    android.webkit.WebStorage.getInstance().deleteAllData()
                 }
             }
         } catch (e: Exception) {
@@ -492,7 +491,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
         
-        // Safe releases of callbacks on lifecycle disposal
         mFilePathCallback?.onReceiveValue(null)
         mFilePathCallback = null
         super.onDestroy()

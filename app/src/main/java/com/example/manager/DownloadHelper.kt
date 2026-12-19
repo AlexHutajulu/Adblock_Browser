@@ -87,7 +87,6 @@ object DownloadHelper {
         val rawFilename = URLUtil.guessFileName(url, contentDisposition, mimeType)
         val filename = AppDownloadManager.sanitizeFileName(rawFilename)
 
-        // Safety extensions validation
         val suspiciousExtensions = listOf(".apk", ".exe", ".sh", ".bat", ".vbs", ".msi", ".jar")
         var finalMimeType = mimeType
         if (suspiciousExtensions.any { filename.lowercase().endsWith(it) }) {
@@ -106,7 +105,6 @@ object DownloadHelper {
 
         if (downloadAcceleration == "Fast") {
             if (appDownloadManager != null) {
-                // Accelerated multi-connection parallel download routed directly via AppDownloadManager
                 val fastMsg = context.getString(R.string.download_fast_accelerated)
                 android.widget.Toast.makeText(context, fastMsg, android.widget.Toast.LENGTH_SHORT).show()
                 appDownloadManager.startDownload(
@@ -118,7 +116,6 @@ object DownloadHelper {
                     isIncognito = isIncognito
                 )
             } else {
-                // Standalone / legacy fallback: check Range support and enqueue to system manager
                 val appCtx = context.applicationContext ?: context
                 helperScope.launch {
                     val supportsRange = checkAcceptRanges(url, userAgent)

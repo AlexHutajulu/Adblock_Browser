@@ -1,9 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -12,14 +12,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.AdBlockRadius
 import com.example.ui.theme.LiquidGlassRangeSlider
 import com.example.ui.theme.LiquidGlassSlider
 import com.example.ui.theme.LiquidGlassSwitch
-import com.example.ui.theme.interactiveLiquidGlass
 
 @Composable
 fun SettingsSection(
@@ -37,13 +37,10 @@ fun SettingsSection(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .interactiveLiquidGlass(
-                    shape = RoundedCornerShape(20.dp),
-                    elevation = 3.dp
-                ),
-            shape = RoundedCornerShape(20.dp),
-            color = Color.Transparent
+                .padding(horizontal = 12.dp),
+            shape = RoundedCornerShape(AdBlockRadius.lg),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
         }
@@ -96,12 +93,7 @@ fun SettingsSwitchRow(
         Spacer(Modifier.width(12.dp))
         LiquidGlassSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.interactiveLiquidGlass(
-                isActive = checked,
-                shape = CircleShape,
-                elevation = 2.dp
-            )
+            onCheckedChange = onCheckedChange
         )
     }
 }
@@ -152,11 +144,7 @@ fun SettingsSliderRow(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
-            steps = steps,
-            modifier = Modifier.interactiveLiquidGlass(
-                shape = RoundedCornerShape(100.dp),
-                elevation = 1.dp
-            )
+            steps = steps
         )
     }
 }
@@ -207,11 +195,7 @@ fun SettingsRangeSliderRow(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
-            steps = steps,
-            modifier = Modifier.interactiveLiquidGlass(
-                shape = RoundedCornerShape(100.dp),
-                elevation = 1.dp
-            )
+            steps = steps
         )
     }
 }
@@ -256,11 +240,15 @@ fun SettingsNavRow(
             }
         }
         if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 128.dp)
             )
             Spacer(Modifier.width(6.dp))
         }

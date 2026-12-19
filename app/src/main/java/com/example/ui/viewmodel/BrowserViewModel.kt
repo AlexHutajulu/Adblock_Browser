@@ -132,8 +132,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         url: String,
         types: List<SitePermissionType>,
         isIncognito: Boolean,
+        tabId: String = _activeTabId.value,
+        topLevelUrl: String? = null,
         onResult: (granted: List<SitePermissionType>) -> Unit
     ) {
+        if (tabId != _activeTabId.value) {
+            onResult(emptyList())
+            return
+        }
+        if (topLevelUrl != null && !PermissionManager.isSameNormalizedOrigin(url, topLevelUrl)) {
+            com.example.manager.SecurityLogger.logPermissionDenied(
+                "BrowserViewModel",
+                "Blocked cross-origin iframe permission request"
+            )
+            onResult(emptyList())
+            return
+        }
         val granted = mutableListOf<SitePermissionType>()
         val unhandled = mutableListOf<SitePermissionType>()
 
@@ -210,14 +224,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _activePermissions.update { it - tabId }
     }
 
-    // Lists of bookmarks and history
     val bookmarksState: StateFlow<List<BookmarkItem>> = repository.allBookmarks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val historyState: StateFlow<List<HistoryItem>> = repository.allHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // UI Panel visibility toggles
     private val _showSettings = MutableStateFlow(false)
     val showSettings = _showSettings.asStateFlow()
 
@@ -237,7 +249,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _showDownloadsDialog.value = visible
     }
 
-    // Multi-tab system
     private val _tabs = MutableStateFlow<List<BrowserTab>>(
         run {
             val loaded = settings.loadTabs()
@@ -272,7 +283,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         settings.saveTabs(regularTabs, _activeTabId.value)
     }
 
-    // Preferences exposed directly
     private val _adBlockMode = MutableStateFlow(settings.adBlockMode)
     val adBlockMode = _adBlockMode.asStateFlow()
 
@@ -297,7 +307,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _clearCookiesOnExit = MutableStateFlow(settings.clearCookiesOnExit)
     val clearCookiesOnExit = _clearCookiesOnExit.asStateFlow()
     
-    // Counters
     private val _trackerCookiesBlockedCount = MutableStateFlow(settings.trackersCookiesBlockedCount)
     val trackerCookiesBlockedCount = _trackerCookiesBlockedCount.asStateFlow()
 
@@ -544,8 +553,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // ─── Stealth Anti-AdBlock & Custom Element Zapper & Tab Hibernation ─────────
-
     private val _stealthTrapsDefusedCount = MutableStateFlow(settings.stealthTrapsDefusedCount)
     val stealthTrapsDefusedCount = _stealthTrapsDefusedCount.asStateFlow()
 
@@ -656,7 +663,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Navigation trigger (each action has a unique actionId so it executes strictly once)
+    // Each action carries a unique actionId so CustomWebView consumes it strictly once.
     sealed class NavigationAction(val actionId: String = UUID.randomUUID().toString()) {
         data class LoadUrl(val url: String, val id: String = UUID.randomUUID().toString()) : NavigationAction(id)
         data class GoBack(val id: String = UUID.randomUUID().toString()) : NavigationAction(id)
@@ -700,7 +707,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // URL Loading
     fun navigateTo(inputUrl: String) {
         val activeId = _activeTabId.value
         if (inputUrl.isBlank()) {
@@ -808,7 +814,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         navigateTo("") // Go to the home screen cleanly
     }
 
-    // Tab Management
     fun addNewTab(url: String = "", isPrivate: Boolean = false) {
         val rawTrimmed = url.trim()
         val safeInitialUrl = if (rawTrimmed.isEmpty() || rawTrimmed.equals("about:blank", ignoreCase = true)) {
@@ -838,6 +843,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isPrivate = isPrivate
         )
         _tabs.update { it + newTab }
+        _pendingPermissionRequest.value?.onDeny?.invoke()
+        _pendingPermissionRequest.value = null
         _activeTabId.update { newTab.id }
         _showTabsDialog.update { false }
 
@@ -871,6 +878,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _closedTabs = mutableListOf<BrowserTab>()
     
     private fun cleanupClosedTabState(tabId: String) {
+        val closingWv = synchronized(webViewPool) { webViewPool[tabId] }
+        if (closingWv != null) {
+            com.example.manager.BackgroundMediaController.clearSession(
+                context = getApplication(),
+                onlyIfPrivate = false,
+                matchingWebView = closingWv
+            )
+        }
+        if (_activeTabId.value == tabId) {
+            _pendingPermissionRequest.value?.onDeny?.invoke()
+            _pendingPermissionRequest.value = null
+        }
         destroyAndRemoveWebView(tabId)
         clearDevToolsState(tabId)
         clearTabActivePermissions(tabId)
@@ -883,20 +902,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _privateSessionHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     fun recordPrivateHost(host: String) {
-        val clean = host.lowercase().removePrefix("www.").trim()
-        if (clean.isNotEmpty()) {
-            _privateSessionHosts.add(clean)
-        }
+        val raw = host.lowercase().trim()
+        val clean = raw.removePrefix("www.")
+        if (raw.isNotEmpty()) _privateSessionHosts.add(raw)
+        if (clean.isNotEmpty()) _privateSessionHosts.add(clean)
     }
 
     private fun onAllPrivateTabsClosed() {
+        com.example.manager.BackgroundMediaController.clearSession(
+            context = getApplication(),
+            onlyIfPrivate = true
+        )
         downloadManager.clearIncognitoEntries()
         com.example.manager.SecurityGuardEngine.clearTemporaryBypasses()
         viewModelScope.launch(Dispatchers.IO) {
             downloadRepository.clearIncognito()
         }
 
-        // SECURITY FIX (Audit): Purge isolated incognito WebView profile if supported, plus cookies, web storage, and memory favicons
         com.example.manager.SecurityGuardEngine.purgeIncognitoWebViewProfile()
         try {
             if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
@@ -925,13 +947,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     for (part in cookieString.split(";")) {
                         val name = part.substringBefore("=").trim()
                         if (name.isNotEmpty()) {
+                            cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; Secure")
                             cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/")
-                            cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; domain=.$host; path=/")
-                            cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; domain=$host; path=/")
+                            cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; domain=.$host; path=/; Secure")
+                            cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; domain=$host; path=/; Secure")
                             cookieManager.setCookie("http://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/")
                             if (regDomain.isNotEmpty() && regDomain != host) {
-                                cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; domain=.$regDomain; path=/")
-                                cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; domain=$regDomain; path=/")
+                                cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; domain=.$regDomain; path=/; Secure")
+                                cookieManager.setCookie("https://$host", "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; domain=$regDomain; path=/; Secure")
                             }
                         }
                     }
@@ -939,9 +962,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             } catch (_: Exception) {}
         }
 
-        // Android WebView shares a single process-wide CookieManager across all WebView instances.
-        // Only purge global session cookies when no regular (non-private) web tabs have active pages,
-        // preventing private tab closure from destroying active logins in open regular tabs.
+        // Android WebView shares one process-wide CookieManager; only clear global session cookies when no regular web tab is open.
         val hasActiveRegularWebTabs = _tabs.value.any {
             !it.isPrivate && it.url.isNotBlank() && it.url != "about:blank"
         }
@@ -1081,6 +1102,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectTab(tabId: String) {
+        if (_activeTabId.value != tabId) {
+            _pendingPermissionRequest.value?.onDeny?.invoke()
+            _pendingPermissionRequest.value = null
+        }
         _tabs.update { currentTabs ->
             currentTabs.map {
                 if (it.id == tabId && it.isSuspended) it.copy(isSuspended = false) else it
@@ -1091,7 +1116,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         saveCurrentTabsToPreferences()
     }
 
-    // Sync Web values back dynamically from WebView updates
     fun updateTabUrl(tabId: String, url: String) {
         if (url.isNotBlank() && url != "about:blank") {
             pushTabHistoryUrl(tabId, url)
@@ -1163,7 +1187,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Room DB History actions & Bookmark Actions
     fun handlePageLoadComplete(title: String, url: String, incognito: Boolean) {
         if (incognito) {
             val host = try { android.net.Uri.parse(url).host } catch (_: Exception) { null }
@@ -1177,7 +1200,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun handleBlankPageDetected(url: String, context: android.content.Context) {
+    fun handleBlankPageDetected(url: String, context: android.content.Context, isPrivate: Boolean = false) {
+        if (isPrivate) return
         viewModelScope.launch(Dispatchers.Main) {
             val host = try {
                 android.net.Uri.parse(url).host?.lowercase()?.removePrefix("www.") ?: ""
@@ -1185,17 +1209,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 ""
             }
             if (host.isEmpty()) return@launch
-            
+
             val disabledDomains = _adBlockDisabledDomains.value
             val isHostBlocked = disabledDomains.contains(host) || disabledDomains.any { host.endsWith(".$it") }
             if (isHostBlocked) return@launch
-            
-            val currentMode = _adBlockMode.value
-            if (currentMode == com.example.manager.AdBlockMode.AGGRESSIVE) {
-                // Auto Fallback: Disable AdBlock for this site to recover
-                setAdBlockDisabledForDomain(host, true)
-                android.widget.Toast.makeText(context, "Anti-Blank: AdBlock dinonaktifkan otomatis untuk situs ini.", android.widget.Toast.LENGTH_LONG).show()
-                reload()
+
+            // Never silently disable privacy/security shields from untrusted DOM signals; notify user to opt in manually.
+            if (_adBlockMode.value == com.example.manager.AdBlockMode.AGGRESSIVE) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Halaman tampak kosong di mode Agresif. Jika perlu, nonaktifkan AdBlock situs ini secara manual melalui ikon Perisai.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -1238,7 +1263,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Toggles preferences and updates DB/SharedPreferences
     fun setAdBlockMode(mode: com.example.manager.AdBlockMode) {
         settings.adBlockMode = mode
         _adBlockMode.value = mode
@@ -1254,7 +1278,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         setAdBlockMode(newMode)
     }
 
-    // Legacy toggles mapping to modes
     fun setAdBlockEnabled(enabled: Boolean) {
         val newMode = if (enabled) com.example.manager.AdBlockMode.BALANCED else com.example.manager.AdBlockMode.OFF
         setAdBlockMode(newMode)
@@ -1312,7 +1335,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun emergencyPrivacyReset() {
-        // Clear all tabs except a blank secure new tab
         val privTab = BrowserTab(url = "", title = "Private Tab", isPrivate = true)
         _tabs.update { listOf(privTab) }
         _activeTabId.update { privTab.id }
@@ -1320,10 +1342,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _closedTabs.clear()
         settings.clearPersistedTabs()
         
-        // Clear intent to open
         _intentToOpen.value = null
         
-        // Clear permissions & temporary bypasses for session
         _activePermissions.value = emptyMap()
         devToolsController.clearAll()
         com.example.manager.SecurityGuardEngine.clearTemporaryBypasses()
@@ -1335,7 +1355,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             downloadRepository.clearIncognito()
         }
         
-        // Tell WebView to clear cache and cookies
         try {
             android.webkit.WebStorage.getInstance().deleteAllData()
             android.webkit.CookieManager.getInstance().removeAllCookies(null)
@@ -1578,7 +1597,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         setTrackerBlockEnabled(true)
         setOpenPopupsInNewTab(true)
         setBackgroundPlaybackEnabled(true)
-        setLiquidGlassEnabled(true)
+        setLiquidGlassEnabled(false)
         setSearchEngine("Google")
         setTheme(AppTheme.SYSTEM)
         setAppLanguage(com.example.manager.AppLanguage.INDONESIAN)
@@ -1624,13 +1643,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Modal view triggers
     fun setSettingsVisible(visible: Boolean) { _showSettings.value = visible }
     fun setHistoryVisible(visible: Boolean) { _showHistory.value = visible }
     fun setBookmarksVisible(visible: Boolean) { _showBookmarks.value = visible }
     fun setTabsDialogVisible(visible: Boolean) { _showTabsDialog.value = visible }
-
-    // ─── Orientation, Shortcut Bar, Custom JS Toolbar & Security Shield ───────
 
     private val _screenOrientationMode = MutableStateFlow(
         com.example.manager.CustomJsToolbarManager.getScreenOrientationMode(application)
@@ -1806,21 +1822,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun importCustomJsScriptsFromJson(jsonStr: String, mergeWithExisting: Boolean = true): Int {
-        val imported = com.example.manager.CustomJsToolbarManager.parseScriptsFromJson(jsonStr)
+        val imported = com.example.manager.CustomJsToolbarManager.parseImportedScriptsFromJson(jsonStr)
         if (imported.isEmpty()) return 0
+        val builtInIds = com.example.manager.CustomJsToolbarManager.TEMPLATE_GALLERY.map { it.id }.toSet()
         val updated = if (mergeWithExisting) {
             val map = _customJsScripts.value.associateBy { it.id }.toMutableMap()
-            imported.forEach { map[it.id] = it }
+            imported.forEach { script ->
+                if (script.id !in builtInIds) {
+                    map[script.id] = script
+                }
+            }
             map.values.toList()
         } else {
-            imported
+            val preservedBuiltIns = _customJsScripts.value.filter { it.id in builtInIds }
+            preservedBuiltIns + imported.filter { it.id !in builtInIds }
         }
         com.example.manager.CustomJsToolbarManager.saveScripts(getApplication(), updated)
         _customJsScripts.value = updated
         return imported.size
     }
-
-    // ─── Multi-Layer Security Guard States ────────────────────────────────────
 
     private val _httpsOnlyMode = MutableStateFlow(
         com.example.manager.SecurityGuardEngine.isHttpsOnlyEnabled(application)
@@ -1867,6 +1887,74 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
     val blockHiddenPopups = _blockHiddenPopups.asStateFlow()
 
+    // --- Post-Quantum Cryptography & Quantum-Resistant Security State ---
+
+    val quantumPosture: StateFlow<com.example.crypto.QuantumKeyVault.QuantumSecurityPosture> =
+        com.example.crypto.QuantumKeyVault.postureFlow
+
+    private val _strictQuantumTlsEnabled = MutableStateFlow(settings.strictQuantumTlsEnabled)
+    val strictQuantumTlsEnabled: StateFlow<Boolean> = _strictQuantumTlsEnabled.asStateFlow()
+
+    private val _pqScriptSigningEnforced = MutableStateFlow(settings.pqScriptSigningEnforced)
+    val pqScriptSigningEnforced: StateFlow<Boolean> = _pqScriptSigningEnforced.asStateFlow()
+
+    private val _isQuantumActionRunning = MutableStateFlow(false)
+    val isQuantumActionRunning: StateFlow<Boolean> = _isQuantumActionRunning.asStateFlow()
+
+    fun setStrictQuantumTlsEnabled(enabled: Boolean) {
+        settings.strictQuantumTlsEnabled = enabled
+        _strictQuantumTlsEnabled.value = enabled
+        com.example.crypto.QuantumTlsHardening.setStrictTls13Mode(enabled)
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.crypto.QuantumKeyVault.refreshPosture(getApplication())
+        }
+    }
+
+    fun setPqScriptSigningEnforced(enabled: Boolean) {
+        settings.pqScriptSigningEnforced = enabled
+        _pqScriptSigningEnforced.value = enabled
+    }
+
+    fun refreshQuantumPosture() {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.crypto.QuantumKeyVault.initializeAndRefreshPosture(getApplication())
+        }
+    }
+
+    fun runQuantumSelfTest(
+        onComplete: (com.example.crypto.PostQuantumCryptoEngine.CryptoSelfTestReport) -> Unit
+    ) {
+        if (_isQuantumActionRunning.value) return
+        _isQuantumActionRunning.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val report = com.example.crypto.QuantumKeyVault.runSelfTest(getApplication())
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onComplete(report)
+                }
+            } finally {
+                _isQuantumActionRunning.value = false
+            }
+        }
+    }
+
+    fun rotateQuantumKeys(
+        onComplete: (com.example.crypto.QuantumKeyVault.KeyRotationResult) -> Unit
+    ) {
+        if (_isQuantumActionRunning.value) return
+        _isQuantumActionRunning.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = com.example.crypto.QuantumKeyVault.rotateKeys(getApplication())
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onComplete(result)
+                }
+            } finally {
+                _isQuantumActionRunning.value = false
+            }
+        }
+    }
+
     fun setBlockHiddenPopups(enabled: Boolean) {
         com.example.manager.SecurityGuardEngine.setBlockHiddenPopups(getApplication(), enabled)
         _blockHiddenPopups.value = enabled
@@ -1909,8 +1997,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             put(tabId, NavigationAction.LoadUrl(threat.url))
         }
     }
-
-    // ─── Chrome Browser Extensions System (Built-in + External Custom Import) ───
 
     private val _extensions = MutableStateFlow(
         com.example.manager.BrowserExtensionManager.loadExtensions(application)
@@ -1972,10 +2058,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 getApplication(),
                 uri,
                 displayName
-            )
+            ).map { com.example.manager.BrowserExtensionManager.enforceExternalImportSafety(it) }
             if (imported.isNotEmpty()) {
                 val map = _extensions.value.associateBy { it.id }.toMutableMap()
-                imported.forEach { map[it.id] = it }
+                imported.forEach { ext ->
+                    if (ext.id !in com.example.manager.BrowserExtensionManager.BUILT_IN_EXTENSION_IDS) {
+                        map[ext.id] = ext
+                    }
+                }
                 val updated = map.values.toList()
                 com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)
                 _extensions.value = updated
@@ -1987,9 +2077,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun importExtensionsFromUrl(urlStr: String, onResult: (Result<Int>) -> Unit) {
         viewModelScope.launch {
             val res = com.example.manager.BrowserExtensionManager.importExtensionFromUrl(urlStr)
-            res.onSuccess { list ->
+            res.onSuccess { rawList ->
+                val list = rawList.map { com.example.manager.BrowserExtensionManager.enforceExternalImportSafety(it) }
                 val map = _extensions.value.associateBy { it.id }.toMutableMap()
-                list.forEach { map[it.id] = it }
+                list.forEach { ext ->
+                    if (ext.id !in com.example.manager.BrowserExtensionManager.BUILT_IN_EXTENSION_IDS) {
+                        map[ext.id] = ext
+                    }
+                }
                 val updated = map.values.toList()
                 com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)
                 _extensions.value = updated
@@ -2006,10 +2101,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             fileName = fileName,
             sourceType = com.example.manager.ExtensionSourceType.EXTERNAL_FILE,
             sourceUrl = ""
-        )
+        ).map { com.example.manager.BrowserExtensionManager.enforceExternalImportSafety(it) }
         if (imported.isEmpty()) return 0
         val map = _extensions.value.associateBy { it.id }.toMutableMap()
-        imported.forEach { map[it.id] = it }
+        imported.forEach { ext ->
+            if (ext.id !in com.example.manager.BrowserExtensionManager.BUILT_IN_EXTENSION_IDS) {
+                map[ext.id] = ext
+            }
+        }
         val updated = map.values.toList()
         com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)
         _extensions.value = updated

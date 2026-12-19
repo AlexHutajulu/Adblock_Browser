@@ -123,7 +123,6 @@ fun ChromeShortcutAndJsBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // 0. Dolby Atmos & Vision Pill
                 val dolbyAtmosActive by viewModel.dolbyAtmosEnabled.collectAsState()
                 val dolbyVisionActive by viewModel.dolbyVisionEnabled.collectAsState()
                 val isAnyDolbyActive = dolbyAtmosActive || dolbyVisionActive
@@ -141,7 +140,6 @@ fun ChromeShortcutAndJsBar(
                     onClick = { viewModel.setDolbyDialogVisible(true) }
                 )
 
-                // Chrome Extensions Hub & External Importer Pill
                 val enabledExtCount = remember(extensions) { extensions.count { it.isEnabled } }
                 ShortcutActionPill(
                     label = "Ekstensi ($enabledExtCount)",
@@ -154,7 +152,6 @@ fun ChromeShortcutAndJsBar(
                     onClick = { viewModel.setExtensionsHubVisible(true) }
                 )
 
-                // 3. Pinned Browser Extensions (1-tap trigger)
                 val pinnedExtensions = remember(extensions) {
                     extensions.filter { it.isEnabled && it.isPinnedToToolbar }
                 }
@@ -177,7 +174,6 @@ fun ChromeShortcutAndJsBar(
                     )
                 }
 
-                // 4. "+ Buat / Studio JS" Button (Opens Custom JS Toolbar Builder)
                 if (enabledShortcuts.contains(BuiltInShortcut.CUSTOM_JS_STUDIO.id)) {
                     ShortcutActionPill(
                         label = "+ Toolbar JS",
@@ -191,7 +187,6 @@ fun ChromeShortcutAndJsBar(
                     )
                 }
 
-                // 5. User's Enabled Custom JavaScript Toolbar Buttons!
                 val activeScripts = remember(customScripts) { customScripts.filter { it.isEnabled } }
                 activeScripts.forEach { script ->
                     val hasAutoRun = script.autoRunMode != JsAutoRunMode.MANUAL_ONLY
@@ -216,7 +211,6 @@ fun ChromeShortcutAndJsBar(
                     )
                 }
 
-                // 4. Built-in Quick Shortcuts
                 if (enabledShortcuts.contains(BuiltInShortcut.DESKTOP_MODE.id)) {
                     val isDesktop = displayMode == DisplayMode.DESKTOP
                     ShortcutActionPill(
@@ -346,7 +340,6 @@ fun ChromeShortcutAndJsBar(
                     )
                 }
 
-                // Position Switcher Chip (Move Bar to Top or Bottom)
                 ShortcutActionPill(
                     label = if (shortcutBarPos == ShortcutBarPosition.TOP) "Geser ke Bawah" else "Geser ke Atas",
                     icon = if (shortcutBarPos == ShortcutBarPosition.TOP) Icons.Outlined.VerticalAlignBottom else Icons.Outlined.VerticalAlignTop,
@@ -363,7 +356,6 @@ fun ChromeShortcutAndJsBar(
                     }
                 )
 
-                // Collapse / Hide Bar Chip (Can be reopened anytime from Bottom Navigation Bar)
                 ShortcutActionPill(
                     label = "Tutup Bar",
                     icon = if (shortcutBarPos == ShortcutBarPosition.BOTTOM) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
@@ -485,9 +477,20 @@ fun CustomJsStudioDialog(
         testOutput = null
     }
 
+    val studioTabs by viewModel.tabs.collectAsState()
+    val studioAllowCapture by viewModel.allowScreenRecording.collectAsState()
+    val studioSecurePolicy = if (studioTabs.any { it.isPrivate } && !studioAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+    } else {
+        androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = studioSecurePolicy
+        )
     ) {
         Scaffold(
             topBar = {
@@ -724,7 +727,6 @@ fun CustomJsStudioDialog(
                     }
 
                     1 -> {
-                        // Create / Edit Custom JS Toolbar Form
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -917,7 +919,6 @@ fun CustomJsStudioDialog(
                     }
 
                     2 -> {
-                        // Built-in Shortcuts & Template Restoration
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(16.dp),
@@ -1017,7 +1018,6 @@ fun CustomJsStudioDialog(
                     }
 
                     3 -> {
-                        // Import & Export JSON
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()

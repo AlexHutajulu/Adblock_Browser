@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 val LocalIsDarkTheme = compositionLocalOf { false }
-val LocalLiquidGlassEnabled = compositionLocalOf { true }
+val LocalLiquidGlassEnabled = compositionLocalOf { false }
 
 @Composable
 fun isAppInDarkTheme(): Boolean {
@@ -78,32 +78,43 @@ object AdBlockSpacing {
     val xxl = 32.dp
 }
 
+object AdBlockRadius {
+    val sm = 10.dp
+    val md = 14.dp
+    val lg = 20.dp
+    val pill = 100.dp
+}
+
 @Stable
 data class WindowLayoutProfile(
     val maxWidth: Dp,
     val maxHeight: Dp
 ) {
-    // Mode Jendela Melayang (Floating Window) atau Split-Screen sangat kecil
+    val isCompactWidth: Boolean get() = maxWidth < 360.dp
     val isFloatingOrCompactHeight: Boolean get() = maxHeight < 560.dp || maxWidth < 360.dp
-    // Standar unifikasi Tablet / Split-Screen Lebar (>= 600dp)
     val isTabletOrWide: Boolean get() = maxWidth >= 600.dp && maxHeight >= 480.dp
-    // Mode Split-Screen Menengah (600dp - 839dp)
     val isMediumSplit: Boolean get() = maxWidth in 600.dp..839.dp
-    // Lebar dinamis untuk panel samping agar tidak pernah memotong viewport utama
+    val isExpandedWidth: Boolean get() = maxWidth >= 840.dp
+    val horizontalPadding: Dp get() = when {
+        maxWidth < 360.dp -> 12.dp
+        maxWidth < 600.dp -> 16.dp
+        maxWidth < 840.dp -> 20.dp
+        else -> 24.dp
+    }
+    val speedDialColumns: Int get() = when {
+        maxWidth < 300.dp -> 2
+        maxWidth < 360.dp -> 3
+        maxWidth < 840.dp -> 4
+        else -> 8
+    }
     val adaptiveSidebarWidth: Dp get() = when {
         maxWidth < 600.dp -> maxWidth
-        maxWidth < 780.dp -> 250.dp
-        else -> 300.dp
+        maxWidth < 840.dp -> 236.dp
+        else -> 288.dp
     }
 }
 
-/**
- * Interactive Liquid Glass Modifier (Sesuai Video Referensi 00:00 - 01:21):
- * - Efek cembung kaca 3-stop gradient (bebas dari bug bulatan anomali di tengah tombol/tab)
- * - Garis pantulan cahaya tajam (Specular Rim) di atas-kiri & bias kristal di bawah-kanan
- * - Pendaran cahaya kapsul merata (Full-Capsule Touch Sheen) & skala membal (GPU graphicsLayer Spring Physics)
- * - 100% GPU-Safe 120 FPS di atas Android WebView (tanpa RenderEffect blur & tanpa relayout saat ditekan)
- */
+/** Layered glass modifier using cached gradients and GPU graphicsLayer scale (no RenderEffect blur over WebView). */
 @Composable
 fun Modifier.interactiveLiquidGlass(
     isActive: Boolean = false,
@@ -116,7 +127,6 @@ fun Modifier.interactiveLiquidGlass(
     val glassEnabled = isLiquidGlassEnabled()
     val effectiveDark = isDark || isIncognito
 
-    // Jika Liquid Glass dimatikan (OFF) dari Pengaturan, gunakan permukaan solid Material 3 yang bersih
     if (!glassEnabled) {
         val solidBg = when {
             isActive && effectiveDark -> Color(0xFF1F3A60)
@@ -140,7 +150,6 @@ fun Modifier.interactiveLiquidGlass(
 
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    // Fisika Pegas (Spring Scale) dijalankan murni di GPU RenderThread (graphicsLayer) tanpa relayout
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.955f else 1f,
         animationSpec = spring(
@@ -150,14 +159,12 @@ fun Modifier.interactiveLiquidGlass(
         label = "liquid_scale"
     )
 
-    // Pendaran Cahaya Sentuhan (HANYA saat disentuh, tanpa alokasi objek per-frame)
     val pressSheenAlpha by animateFloatAsState(
         targetValue = if (isPressed) 1f else 0f,
         animationSpec = tween(140),
         label = "liquid_press_sheen"
     )
 
-    // Warna optik berlapis di-cache penuh (Zero Coroutine Overhead pada ratusan komponen statis)
     val glassSurfaceBrush = remember(isActive, effectiveDark, isIncognito) {
         val topColor = when {
             isActive && effectiveDark -> GlassActiveDarkTop
@@ -247,7 +254,6 @@ fun Modifier.interactiveLiquidGlass(
             val h = size.height.coerceAtLeast(1f)
             val w = size.width.coerceAtLeast(1f)
 
-            // 1. Kubah Spekular Atas (Crown Optical Reflection) — di-cache per ukuran komponen
             val crownTopAlpha = if (effectiveDark) (if (isActive) 0.32f else 0.22f) else (if (isActive) 0.68f else 0.58f)
             val crownMidAlpha = if (effectiveDark) 0.06f else 0.18f
             val crownBrush = Brush.verticalGradient(
@@ -260,7 +266,6 @@ fun Modifier.interactiveLiquidGlass(
                 endY = h * 0.46f
             )
 
-            // 2. Garis Kilau Kristal Puncak (Top 1.5dp Specular Micro-Crest)
             val crestHeight = 2.2.dp.toPx().coerceAtMost(h * 0.18f)
             val crestBrush = Brush.horizontalGradient(
                 colors = listOf(
@@ -274,7 +279,6 @@ fun Modifier.interactiveLiquidGlass(
                 endX = w * 0.94f
             )
 
-            // 3. Bias Refraksi Prisik Bawah (Bottom Caustic Bounce Light)
             val causticColor = if (effectiveDark) {
                 if (isActive) Color(0xFF8AB4F8).copy(alpha = 0.24f)
                 else Color(0xFFA8C7FA).copy(alpha = 0.11f)
@@ -288,7 +292,6 @@ fun Modifier.interactiveLiquidGlass(
                 endY = h
             )
 
-            // 4. Pendaran Cahaya Sentuhan (Pre-cached Diagonal Sheen Brush)
             val pressSheenBrush = Brush.linearGradient(
                 colors = listOf(
                     touchGlowColor.copy(alpha = 0.22f),
@@ -300,7 +303,6 @@ fun Modifier.interactiveLiquidGlass(
             )
 
             onDrawWithContent {
-                // Zero-allocation draw calls menggunakan Shader yang sudah di-cache
                 drawRect(brush = crownBrush, size = Size(w, h * 0.46f))
                 drawRect(brush = crestBrush, size = Size(w, crestHeight))
                 drawRect(
@@ -329,10 +331,6 @@ fun Modifier.liquidGlass(
     elevation = if (isActive) 3.dp else 6.dp
 )
 
-/**
- * Modifier GPU-Safe Liquid Glass (Shape-based): Memberikan permukaan kaca translusen halus
- * dengan garis pantulan cahaya tepi (specular edge highlight) tanpa menguras memori GPU.
- */
 @Composable
 fun Modifier.liquidGlass(
     shape: Shape,
@@ -361,10 +359,6 @@ fun Modifier.liquidGlassBottomBar(
     elevation = 10.dp
 )
 
-/**
- * Lensa Kaca pada Switch (Sesuai Video Referensi Detik 00:32 - 00:39):
- * Jalur (track) dan kapsul thumb menggunakan interactiveLiquidGlass dengan animasi pegas.
- */
 @Composable
 fun LiquidGlassSwitch(
     checked: Boolean,
@@ -423,7 +417,6 @@ fun LiquidGlassSwitch(
             ),
         contentAlignment = Alignment.CenterStart
     ) {
-        // Capsule Glass Lens Thumb
         Box(
             modifier = Modifier
                 .offset(x = if (checked && isPressed) thumbOffset - 4.dp else thumbOffset)
@@ -440,10 +433,6 @@ fun LiquidGlassSwitch(
     }
 }
 
-/**
- * Lensa Kaca pada RadioButton:
- * Cincin luar dan titik cairan dalam menggunakan interactiveLiquidGlass dengan fisika pegas.
- */
 @Composable
 fun LiquidGlassRadioButton(
     selected: Boolean,
@@ -504,10 +493,6 @@ fun LiquidGlassRadioButton(
     }
 }
 
-/**
- * Lensa Kaca pada Slider (Sesuai Video Referensi Detik 00:54 - 00:57):
- * Kapsul track & thumb lensa kaca bening 3D di atas jalur aktif.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiquidGlassSlider(
@@ -560,9 +545,6 @@ fun LiquidGlassSlider(
     }
 }
 
-/**
- * Lensa Kaca pada RangeSlider (Dual Thumb Capsule Glass Lens):
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiquidGlassRangeSlider(
@@ -688,7 +670,7 @@ private val ChromeLightColorScheme = lightColorScheme(
 @Composable
 fun MyApplicationTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    liquidGlassEnabled: Boolean = true,
+    liquidGlassEnabled: Boolean = false,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {

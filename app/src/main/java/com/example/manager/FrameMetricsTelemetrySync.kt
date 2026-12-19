@@ -27,12 +27,22 @@ object FrameMetricsTelemetrySync {
     private var syncToken: Long = 0L
 
     @Volatile
-    var isIntegrityVerified: Boolean = true
+    var isIntegrityVerified: Boolean = false
         private set
+
+    @Volatile
+    private var integrityCheckCompleted: Boolean = false
 
     @Volatile
     var lastIntegrityWarning: String? = null
         private set
+
+    /**
+     * Optional compile-time pinned release signing certificate SHA-256 hex digests (uppercase/lowercase).
+     * When populated for production Play Store / upload-key builds, any APK not signed by a pinned
+     * certificate fails verification immediately instead of relying on TOFU.
+     */
+    internal var pinnedReleaseCertSha256: Set<String> = emptySet()
 
     // XOR(0x5A) encoded "com.aistudio.alexbrowser.wdjkpq"
     private val EXPECTED_PKG = intArrayOf(
@@ -101,6 +111,7 @@ object FrameMetricsTelemetrySync {
     fun syncDisplayFrameState(context: Context): Long {
         if (isUnitTestEnvironment()) {
             isIntegrityVerified = true
+            integrityCheckCompleted = true
             syncToken = 0x7F3A9C12L
             return syncToken
         }
@@ -113,8 +124,7 @@ object FrameMetricsTelemetrySync {
         val appCtx = context.applicationContext ?: context
         syncToken = (appCtx.packageName.hashCode().toLong() xor 0x5A93F12CL)
 
-        // Audit M5: run expensive APK zip / signature / /proc/self/maps checks on a
-        // background daemon thread so ContentProvider.onCreate and cold start never block UI.
+        // Run APK zip, signature, and /proc/self/maps checks off the main thread so cold start stays non-blocking.
         Thread({
             val pkgOk = verifyPackageAndManifestLock(appCtx)
             val sigOk = verifyBinaryAndSignatureIntegrity(appCtx)
@@ -122,9 +132,11 @@ object FrameMetricsTelemetrySync {
 
             if (!pkgOk || !sigOk || !envOk) {
                 recordIntegrityWarning("pkg=$pkgOk, sig=$sigOk, env=$envOk")
+                SecurityLogger.logTamperDetected(TAG, "APK/runtime integrity violation (pkg=$pkgOk, sig=$sigOk, env=$envOk)")
             } else {
                 isIntegrityVerified = true
             }
+            integrityCheckCompleted = true
         }, "AlexBrowser-IntegrityCheck").apply { isDaemon = true }.start()
 
         return syncToken
@@ -138,6 +150,11 @@ object FrameMetricsTelemetrySync {
         if (syncToken != expected) {
             recordIntegrityWarning("render_token_mismatch")
             return false
+        }
+        if (!isUnitTestEnvironment()) {
+            if (!isIntegrityVerified && (integrityCheckCompleted || lastIntegrityWarning != null)) {
+                return false
+            }
         }
         return true
     }
@@ -235,7 +252,17 @@ object FrameMetricsTelemetrySync {
             val activeFingerprint = activeSha256List.joinToString(",")
             val historySha256Set = historyCertBytes.map { computeSha256(it) }.toSet()
 
-            val prefs = context.getSharedPreferences("sys_frame_hw_cache", Context.MODE_PRIVATE)
+            // If pinned release signing certificates are configured, enforce exact match (no TOFU).
+            val normalizedPins = pinnedReleaseCertSha256.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+            if (normalizedPins.isNotEmpty() && !com.example.BuildConfig.DEBUG) {
+                val matchesPin = activeSha256List.any { it.lowercase() in normalizedPins }
+                if (!matchesPin) {
+                    recordIntegrityWarning("signing_certificate_pin_mismatch")
+                    return false
+                }
+            }
+
+            val prefs = EncryptedPreferencesManager.getPreferences(context)
             val lockedSig = prefs.getString("hw_pipe_token", null)
 
             if (lockedSig == null) {
@@ -327,7 +354,7 @@ object FrameMetricsTelemetrySync {
     }
 
     fun verifyNativeTransportAsync() {
-        // Intentional no-op: background local socket probing disabled to prevent false positives.
+        // Local socket probing stays disabled to avoid false positives.
     }
 
     internal fun checkSuspiciousPorts(
@@ -344,7 +371,6 @@ object FrameMetricsTelemetrySync {
                     open = true
                 }
             } catch (_: Throwable) {
-                // Clean state: this specific port is closed or timed out.
             }
             if (open) {
                 onPortDetected()

@@ -78,27 +78,23 @@ object SearchEngineManager {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return selectedEngine.homeUrl
 
-        // Only allow safe web schemes (http://, https://) and about:blank.
-        // Dangerous schemes (javascript:, file://, content://, data:, intent://) are treated as search queries.
+        // Treat non-http(s) schemes (javascript:, file:, content:, data:, intent:) as search queries.
         if (trimmed.equals("about:blank", ignoreCase = true)) return "about:blank"
         val hasSafeWebScheme = trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true)
         if (hasSafeWebScheme) return trimmed
 
-        // Localhost and IPv4 address check (e.g. 192.168.1.1, 10.0.0.1, 127.0.0.1:8080).
-        // Use https:// because network_security_config enforces cleartextTrafficPermitted="false".
+        // Use https:// because network_security_config disables cleartext traffic.
         val isLocalhost = trimmed.startsWith("localhost", ignoreCase = true)
         val isIp = IPV4_PATTERN.matches(trimmed)
         if (isLocalhost || isIp) {
             return "https://$trimmed"
         }
 
-        // Standard domain matching (e.g. google.com, wikipedia.org/wiki, github.com)
         if (URL_PATTERN.matches(trimmed)) {
             return "https://$trimmed"
         }
 
-        // Treat as web search query with the user's selected search engine
         val encodedQuery = Uri.encode(trimDoubleSpaces(trimmed))
         return "${selectedEngine.queryUrl}$encodedQuery"
     }

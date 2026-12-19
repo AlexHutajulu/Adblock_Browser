@@ -59,7 +59,6 @@ fun DevToolsPanel(
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Re-designed Header with diagnostic title and direct commands
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -103,7 +102,6 @@ fun DevToolsPanel(
                 }
             }
 
-            // Scrollable Tab navigation
             ScrollableTabRow(
                 selectedTabIndex = devToolsState.activeTab.ordinal,
                 modifier = Modifier.fillMaxWidth(),
@@ -127,7 +125,6 @@ fun DevToolsPanel(
                 }
             }
 
-            // Sub-Panel content switcher
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (devToolsState.activeTab) {
                     DevToolsTab.ELEMENTS -> ElementsInspector(tabId, devToolsState, webView, viewModel)
@@ -148,7 +145,6 @@ fun ElementsInspector(tabId: String, state: DevToolsState, webView: WebView?, vi
     var cssProperty by remember { mutableStateOf("") }
     var cssValue by remember { mutableStateOf("") }
 
-    // Read full DOM outerHTML source on enter
     LaunchedEffect(Unit) {
         webView?.evaluateJavascript(
             "(function() { return document.documentElement.outerHTML; })();"
@@ -169,7 +165,6 @@ fun ElementsInspector(tabId: String, state: DevToolsState, webView: WebView?, vi
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        // Element Picker Banner status
         if (state.isElementPickerActive) {
             Box(
                 modifier = Modifier
@@ -194,7 +189,6 @@ fun ElementsInspector(tabId: String, state: DevToolsState, webView: WebView?, vi
                 .weight(1f)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            // Selected inspector results (BUG-2 element details parser)
             val selected = state.selectedElement
             if (selected != null) {
                 item {
@@ -232,7 +226,6 @@ fun ElementsInspector(tabId: String, state: DevToolsState, webView: WebView?, vi
                     }
                 }
 
-                // Inline visual CSS Editor (Highlight cosmetic properties)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -298,7 +291,6 @@ fun ElementsInspector(tabId: String, state: DevToolsState, webView: WebView?, vi
                     }
                 }
 
-                // Selected Node Attributes & Computed details list
                 item {
                     Text(
                         text = "Attributes & Classes",
@@ -321,7 +313,6 @@ fun ElementsInspector(tabId: String, state: DevToolsState, webView: WebView?, vi
                 }
             }
 
-            // Fallback HTML page tree view
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
@@ -368,7 +359,6 @@ fun ConsoleInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
     val lazyListState = rememberLazyListState()
     val context = LocalContext.current
 
-    // Auto-scroll to lowest items as console logs come
     LaunchedEffect(state.consoleEntries.size) {
         if (state.consoleEntries.isNotEmpty()) {
             lazyListState.animateScrollToItem(state.consoleEntries.lastIndex)
@@ -376,7 +366,6 @@ fun ConsoleInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
     }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        // Control Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -400,7 +389,6 @@ fun ConsoleInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
 
         HorizontalDivider()
 
-        // Monospace rich logs list (BUG-3)
         LazyColumn(
             state = lazyListState,
             modifier = Modifier
@@ -468,7 +456,6 @@ fun ConsoleInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
 
         HorizontalDivider()
 
-        // Evaluator text field (BUG-3 capturing evaluation output safely)
         TextField(
             value = jsInput,
             onValueChange = { jsInput = it },
@@ -491,7 +478,6 @@ fun ConsoleInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
                                 val cleanVal = try {
                                     if (rawResult == null || rawResult == "null") "undefined"
                                     else if (rawResult.startsWith("\"") && rawResult.endsWith("\"")) {
-                                        // String output, unescape
                                         rawResult.removeSurrounding("\"").replace("\\\\", "\\").replace("\\\"", "\"")
                                     } else rawResult
                                 } catch (_: Exception) {
@@ -538,7 +524,6 @@ fun NetworkInspector(tabId: String, state: DevToolsState, viewModel: BrowserView
     var selectedReq by remember { mutableStateOf<NetworkEntry?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-        // Control Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -577,7 +562,6 @@ fun NetworkInspector(tabId: String, state: DevToolsState, viewModel: BrowserView
 
         HorizontalDivider()
 
-        // Resource types Filters row (Scrollable row)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -585,7 +569,6 @@ fun NetworkInspector(tabId: String, state: DevToolsState, viewModel: BrowserView
                 .padding(vertical = 4.dp, horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // "ALL" Option representation
             val isAllSelected = activeFilter == null
             Surface(
                 selected = isAllSelected,
@@ -631,7 +614,6 @@ fun NetworkInspector(tabId: String, state: DevToolsState, viewModel: BrowserView
 
         HorizontalDivider()
 
-        // Filtering logs list (BUG-4 resource filtering)
         val filteredLogs = remember(state.networkEntries, activeFilter) {
             if (activeFilter == null) state.networkEntries
             else state.networkEntries.filter { it.resourceType == activeFilter }
@@ -723,7 +705,6 @@ fun NetworkInspector(tabId: String, state: DevToolsState, viewModel: BrowserView
             }
         }
 
-        // Sub-details selection card (BUG-4 detailed view info)
         val currentSelected = selectedReq
         if (currentSelected != null) {
             Card(
@@ -832,7 +813,6 @@ fun StorageInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
         }
     }
 
-    // Capture storage details on load
     LaunchedEffect(Unit) {
         refreshSnapshot()
     }
@@ -881,7 +861,6 @@ fun StorageInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
                     }
                 }
             } else {
-                // Cookies (BUG-5 domain-specific clear / view)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
@@ -917,7 +896,6 @@ fun StorageInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                 }
 
-                // LocalStorage (BUG-5 clear local)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
@@ -956,7 +934,6 @@ fun StorageInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                 }
 
-                // SessionStorage
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
@@ -995,7 +972,6 @@ fun StorageInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                 }
 
-                // Miscellaneous structures (IndexedDB availability check)
                 item {
                     Text(text = "Persistent Indexed Database Available: ${snapshot.indexedDbAvailable}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
                 }
@@ -1003,7 +979,6 @@ fun StorageInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
         }
     }
 
-    // Modal warnings confirmation (BUG-5 Dialog protection)
     if (showGlobalWarning) {
         AlertDialog(
             onDismissRequest = { showGlobalWarning = false },
@@ -1058,7 +1033,6 @@ fun SecurityInspector(tabId: String, state: DevToolsState, viewModel: BrowserVie
                 Text(text = "No Security audit collected. Browse secure pages.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
         } else {
-            // SSL Visual Accent header (BUG-10 green active icon / HTTP warning red)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1094,7 +1068,6 @@ fun SecurityInspector(tabId: String, state: DevToolsState, viewModel: BrowserVie
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Settings audit checklist (BUG-6 settings diagnostic display)
             Text(text = "Browser Sandboxing & Content Policies:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
@@ -1115,7 +1088,6 @@ fun SecurityInspector(tabId: String, state: DevToolsState, viewModel: BrowserVie
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Block activities visual list (BUG-6 block action metrics)
             Text(text = "AdBlock & Tracker Shield Metrics:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
@@ -1130,7 +1102,6 @@ fun SecurityInspector(tabId: String, state: DevToolsState, viewModel: BrowserVie
                 }
             }
 
-            // Warnings, SSL details, and Threats reports (BUG-10 SSL logs)
             if (!sec.lastSslError.isNullOrBlank() || !sec.lastSafeBrowsingThreat.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(text = "Security Diagnostics Events:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)

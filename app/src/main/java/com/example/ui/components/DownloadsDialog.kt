@@ -107,7 +107,6 @@ fun DownloadsDialog(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 20.dp)
         ) {
-            // Chrome Downloads Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -165,7 +164,6 @@ fun DownloadsDialog(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Chrome Downloads Search Pill
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -227,7 +225,6 @@ fun DownloadsDialog(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Chrome Category Filter Chips
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -88,7 +88,6 @@ object ScriptletEngine {
         val parts = trimmed.split(marker, limit = 2)
         if (parts.size != 2) return null
         val body = parts[1].trim()
-        // Bentuk uBO: +js(name, args) — kadang ditulis tanpa tanda + di depan js di beberapa daftar.
         val inner = when {
             body.startsWith("(") && body.endsWith(")") -> body.substring(1, body.length - 1)
             else -> return null
@@ -151,9 +150,7 @@ object ScriptletEngine {
         out.add(current.toString())
         return out.map { it.trim() }.filter { it.isNotEmpty() || out.size == 1 }
             .let { list ->
-                // Pertahankan argumen kosong di tengah (mis. set-constant, foo, )
-                // dengan cara yang sederhana: kembalikan apa adanya, kecuali
-                // baris yang hanya berisi spasi.
+                // Preserve interior empty arguments unless the whole input is blank.
                 if (input.isBlank()) emptyList() else list
             }
     }

@@ -11,10 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -25,9 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -38,38 +31,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.components.DeveloperAiAttributionSection
-import com.example.ui.theme.interactiveLiquidGlass
+import com.example.ui.theme.AdBlockRadius
+import com.example.ui.theme.WindowLayoutProfile
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun AdBlockBrandEmblem(
-    size: Dp = 96.dp,
-    cornerRadius: Dp = 28.dp,
+    size: Dp = 88.dp,
+    cornerRadius: Dp = AdBlockRadius.lg,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier
-            .size(size)
-            .shadow(
-                elevation = 14.dp,
-                shape = RoundedCornerShape(cornerRadius),
-                ambientColor = Color(0xFF3186FF).copy(alpha = 0.35f),
-                spotColor = Color(0xFF6366F1).copy(alpha = 0.45f)
-            ),
+        modifier = modifier.size(size),
         shape = RoundedCornerShape(cornerRadius),
-        color = Color(0xFF070C18),
+        color = Color(0xFF0B111E),
         border = BorderStroke(
-            width = 1.5.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    Color(0xFF3186FF),
-                    Color(0xFF00B95C),
-                    Color(0xFFFBBC04),
-                    Color(0xFFFC413D)
-                )
-            )
-        )
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+        ),
+        shadowElevation = 2.dp
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -77,7 +57,7 @@ fun AdBlockBrandEmblem(
         ) {
             Image(
                 painter = painterResource(id = R.drawable.ic_alex_singularity),
-                contentDescription = "Alex Browser Singularity Logo",
+                contentDescription = "Alex Browser Logo",
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -86,115 +66,60 @@ fun AdBlockBrandEmblem(
 
 @Composable
 fun SplashScreen(onTimeout: () -> Unit) {
-    val loadProgress = remember { Animatable(0.12f) }
-    val logoScale = remember { Animatable(0.86f) }
+    val loadProgress = remember { Animatable(0.15f) }
 
     LaunchedEffect(Unit) {
-        launch {
-            logoScale.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            loadProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 880, easing = FastOutSlowInEasing)
-            )
-        }
-        delay(960)
+        loadProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 780, easing = FastOutSlowInEasing)
+        )
+        delay(120)
         onTimeout()
     }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surfaceContainerLowest,
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
-            .systemBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        contentAlignment = Alignment.Center
+            .background(MaterialTheme.colorScheme.background)
+            .systemBarsPadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
+        val layoutProfile = WindowLayoutProfile(maxWidth, maxHeight)
         val isCompactHeight = maxHeight < 540.dp
+        val viewportHeight = maxHeight
 
         Column(
             modifier = Modifier
-                .widthIn(max = 500.dp)
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = viewportHeight)
+                .padding(horizontal = layoutProfile.horizontalPadding, vertical = if (isCompactHeight) 12.dp else 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Feature Status Pill
-            Surface(
-                shape = RoundedCornerShape(100.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                modifier = Modifier.padding(top = if (isCompactHeight) 4.dp else 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "ADSHIELD ULTRA  •  DOLBY ATMOS & VISION",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
-                            fontSize = 10.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.height(if (isCompactHeight) 4.dp else 16.dp))
 
-            // Center Hero Bento Card
             Surface(
                 modifier = Modifier
+                    .widthIn(max = 460.dp)
                     .fillMaxWidth()
-                    .padding(vertical = if (isCompactHeight) 8.dp else 14.dp)
-                    .interactiveLiquidGlass(
-                        shape = RoundedCornerShape(28.dp),
-                        elevation = 6.dp
-                    ),
-                shape = RoundedCornerShape(28.dp),
-                color = Color.Transparent
+                    .padding(vertical = if (isCompactHeight) 8.dp else 14.dp),
+                shape = RoundedCornerShape(AdBlockRadius.lg),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            horizontal = 20.dp,
-                            vertical = if (isCompactHeight) 16.dp else 26.dp
+                            horizontal = if (layoutProfile.isCompactWidth) 16.dp else 24.dp,
+                            vertical = if (isCompactHeight) 18.dp else 28.dp
                         ),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     AdBlockBrandEmblem(
-                        size = if (isCompactHeight) 74.dp else 94.dp,
-                        cornerRadius = if (isCompactHeight) 22.dp else 28.dp,
-                        modifier = Modifier.scale(logoScale.value)
+                        size = if (isCompactHeight) 72.dp else 88.dp,
+                        cornerRadius = if (isCompactHeight) 18.dp else 22.dp
                     )
 
                     Spacer(modifier = Modifier.height(if (isCompactHeight) 12.dp else 18.dp))
@@ -202,36 +127,33 @@ fun SplashScreen(onTimeout: () -> Unit) {
                     Text(
                         text = "AdBlock Browser",
                         style = MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isCompactHeight) 22.sp else 26.sp,
-                            letterSpacing = (-0.5).sp
+                            fontWeight = FontWeight.Bold,
+                            fontSize = if (isCompactHeight) 21.sp else 24.sp,
+                            letterSpacing = (-0.3).sp
                         ),
-                        color = MaterialTheme.colorScheme.onBackground,
+                        color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "Next-Gen Mobile & Desktop Web Experience",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.sp
-                        ),
+                        text = "Browser privasi untuk mobile dan desktop",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(if (isCompactHeight) 14.dp else 22.dp))
+                    Spacer(modifier = Modifier.height(if (isCompactHeight) 16.dp else 24.dp))
 
                     LinearProgressIndicator(
                         progress = { loadProgress.value },
                         modifier = Modifier
-                            .fillMaxWidth(0.78f)
+                            .fillMaxWidth(0.8f)
                             .height(6.dp)
                             .clip(CircleShape),
                         color = MaterialTheme.colorScheme.primary,
@@ -241,12 +163,9 @@ fun SplashScreen(onTimeout: () -> Unit) {
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
-                        text = "Menyiapkan ruang kerja & perisai privasi (${(loadProgress.value * 100).toInt()}%)",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
+                        text = "Memuat filter dan sesi (${(loadProgress.value * 100).toInt()}%)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -254,11 +173,11 @@ fun SplashScreen(onTimeout: () -> Unit) {
                 }
             }
 
-            // Bottom 5-AI Collaboration Attribution Showcase
             Box(
                 modifier = Modifier
+                    .widthIn(max = 460.dp)
                     .fillMaxWidth()
-                    .padding(bottom = 4.dp)
+                    .padding(top = 8.dp, bottom = 4.dp)
             ) {
                 DeveloperAiAttributionSection(
                     isCompact = true,
