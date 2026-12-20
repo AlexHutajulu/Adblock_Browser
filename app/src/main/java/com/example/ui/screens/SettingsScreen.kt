@@ -47,13 +47,16 @@ import com.example.manager.AppLanguage
 import com.example.manager.AppTheme
 import com.example.manager.DisplayMode
 import com.example.manager.PrivacyShieldMode
+import com.example.ui.components.AdShieldRulesDialog
 import com.example.ui.components.DeveloperAiAttributionSection
+import com.example.ui.components.DohProviderDialog
 import com.example.ui.components.SettingsDivider
 import com.example.ui.components.SettingsNavRow
 import com.example.ui.components.SettingsRangeSliderRow
 import com.example.ui.components.SettingsSection
 import com.example.ui.components.SettingsSliderRow
 import com.example.ui.components.SettingsSwitchRow
+import com.example.ui.components.dohProviderDisplayName
 import com.example.ui.theme.AdBlockRadius
 import com.example.ui.theme.MonoBadgeTextStyle
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -82,6 +85,11 @@ fun SettingsScreen(
     val adBlockMode by viewModel.adBlockMode.collectAsState()
     val isTrackerEnabled by viewModel.trackerBlockEnabled.collectAsState()
     val isAdguardDnsLayerEnabled by viewModel.adguardDnsLayerEnabled.collectAsState()
+    val dohProvider by viewModel.dohProvider.collectAsState()
+    val customDohUrl by viewModel.customDohUrl.collectAsState()
+    val adBlockDisabledDomains by viewModel.adBlockDisabledDomains.collectAsState()
+    val allCustomZapperRules by viewModel.allCustomZapperRules.collectAsState()
+    val customAbpRules by viewModel.customAbpRules.collectAsState()
     val currentTheme by viewModel.appTheme.collectAsState()
     val currentAccentPreset by viewModel.accentPreset.collectAsState()
     val dynamicColorEnabled by viewModel.dynamicColorEnabled.collectAsState()
@@ -104,6 +112,8 @@ fun SettingsScreen(
 
     val isSavePasswordsEnabled by viewModel.isSavePasswordsEnabled.collectAsState()
     val isAutofillEnabled by viewModel.isAutofillEnabled.collectAsState()
+    val savedPasswords by viewModel.savedPasswordsState.collectAsState()
+    val vaultBiometricLockEnabled by viewModel.vaultBiometricLockEnabled.collectAsState()
     val blockClipboardHijack by viewModel.blockClipboardHijack.collectAsState()
     val httpsOnlyMode by viewModel.httpsOnlyMode.collectAsState()
     val phishingProtectionEnabled by viewModel.phishingProtectionEnabled.collectAsState()
@@ -124,9 +134,161 @@ fun SettingsScreen(
     var showSitePermissions by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showAdBlockModeDialog by remember { mutableStateOf(false) }
+    var showDohProviderDialog by remember { mutableStateOf(false) }
+    var showAdShieldRulesDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showSearchEngineDialog by remember { mutableStateOf(false) }
     var showDownloadThreadsDialog by remember { mutableStateOf(false) }
+    var showPasswordVaultDialog by remember { mutableStateOf(false) }
+    var showBackupExportDialog by remember { mutableStateOf(false) }
+    var pendingBackupExportPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var pendingBackupIncludePasswords by remember { mutableStateOf(false) }
+    var pendingBackupImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    val exportBackupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val passChars = pendingBackupExportPassphrase
+        pendingBackupExportPassphrase = null
+        val includePw = pendingBackupIncludePasswords
+        pendingBackupIncludePasswords = false
+        if (uri != null && passChars != null) {
+            viewModel.exportEncryptedBackupToUri(
+                uri = uri,
+                passphrase = passChars,
+                includePasswords = includePw
+            ) { result ->
+                result.onSuccess { payload ->
+                    Toast.makeText(
+                        context,
+                        context.getString(
+                            R.string.backup_export_success_toast,
+                            payload.bookmarks.size,
+                            payload.passwords.size
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.backup_export_failed_toast, err.message ?: ""),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        } else if (passChars != null) {
+            com.example.crypto.PostQuantumCryptoEngine.wipeChars(passChars)
+        }
+    }
+
+    val importBackupPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingBackupImportUri = uri
+        }
+    }
+
+    val exportAuditLogLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportSignedAuditReportToUri(uri) { result ->
+                result.onSuccess { count ->
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.audit_export_success_toast, count),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.audit_export_failed_toast, err.message ?: ""),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    if (showBackupExportDialog) {
+        com.example.ui.components.QuantumBackupExportDialog(
+            savedPasswordsCount = savedPasswords.size,
+            onConfirm = { passChars, includePw ->
+                showBackupExportDialog = false
+                val startSafCreate = {
+                    pendingBackupExportPassphrase = passChars
+                    pendingBackupIncludePasswords = includePw
+                    exportBackupLauncher.launch("alex_browser_backup.alexvault")
+                }
+                if (includePw && vaultBiometricLockEnabled) {
+                    val availability = com.example.manager.BiometricLockManager.checkAvailability(context)
+                    val activity = com.example.manager.BiometricLockManager.findFragmentActivity(context)
+                    if (availability == com.example.manager.BiometricLockManager.BiometricAvailability.AVAILABLE && activity != null) {
+                        com.example.manager.BiometricLockManager.authenticateForPasswordVault(
+                            activity = activity,
+                            title = context.getString(R.string.backup_export_biometric_title),
+                            subtitle = context.getString(R.string.backup_export_biometric_subtitle),
+                            onSuccess = startSafCreate,
+                            onError = { err ->
+                                com.example.crypto.PostQuantumCryptoEngine.wipeChars(passChars)
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.vault_auth_error_toast, err),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onCancelled = {
+                                com.example.crypto.PostQuantumCryptoEngine.wipeChars(passChars)
+                            }
+                        )
+                    } else {
+                        startSafCreate()
+                    }
+                } else {
+                    startSafCreate()
+                }
+            },
+            onDismiss = { showBackupExportDialog = false }
+        )
+    }
+
+    pendingBackupImportUri?.let { importUri ->
+        com.example.ui.components.QuantumBackupImportDialog(
+            onConfirm = { passChars ->
+                pendingBackupImportUri = null
+                viewModel.importEncryptedBackupFromUri(importUri, passChars) { result ->
+                    result.onSuccess { summary ->
+                        Toast.makeText(
+                            context,
+                            context.getString(
+                                R.string.backup_import_success_toast,
+                                summary.bookmarksAdded,
+                                summary.quickLinksMerged,
+                                summary.whitelistAdded,
+                                summary.passwordsRestored
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.backup_import_failed_toast, err.message ?: ""),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            },
+            onDismiss = { pendingBackupImportUri = null }
+        )
+    }
+
+    if (showPasswordVaultDialog) {
+        com.example.ui.components.PasswordVaultDialog(
+            viewModel = viewModel,
+            onDismiss = { showPasswordVaultDialog = false }
+        )
+    }
 
     if (showSitePermissions) {
         SitePermissionsDialog(viewModel = viewModel, onDismiss = { showSitePermissions = false })
@@ -195,6 +357,43 @@ fun SettingsScreen(
                 showAdBlockModeDialog = false
             },
             onDismiss = { showAdBlockModeDialog = false }
+        )
+    }
+
+    if (showDohProviderDialog) {
+        DohProviderDialog(
+            currentProvider = dohProvider,
+            currentCustomUrl = customDohUrl,
+            onSave = { provider, url ->
+                val ok = viewModel.setDohProvider(provider, url)
+                if (ok) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.doh_provider_saved_toast),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                ok
+            },
+            onDismiss = { showDohProviderDialog = false }
+        )
+    }
+
+    if (showAdShieldRulesDialog) {
+        AdShieldRulesDialog(
+            whitelistedDomains = adBlockDisabledDomains,
+            zapperRulesByDomain = allCustomZapperRules,
+            customAbpRules = customAbpRules,
+            onAddWhitelistDomain = { viewModel.addWhitelistedDomain(it) },
+            onRemoveWhitelistDomain = { viewModel.removeWhitelistedDomain(it) },
+            onClearAllWhitelist = { viewModel.clearAllAdBlockExceptions() },
+            onRemoveZapperRule = { host, selector -> viewModel.removeCustomZapperRule(host, selector) },
+            onClearZapperForHost = { host -> viewModel.clearCustomZapperRulesForHost(host) },
+            onClearAllZapper = { viewModel.clearAllCustomZapperRules() },
+            onAddCustomAbpRule = { viewModel.addCustomAbpRule(it) },
+            onRemoveCustomAbpRule = { viewModel.removeCustomAbpRule(it) },
+            onClearAllCustomAbpRules = { viewModel.clearAllCustomAbpRules() },
+            onDismiss = { showAdShieldRulesDialog = false }
         )
     }
 
@@ -344,6 +543,29 @@ fun SettingsScreen(
                 icon = Icons.Outlined.Dns,
                 checked = isAdguardDnsLayerEnabled,
                 onCheckedChange = { viewModel.setAdguardDnsLayerEnabled(it) }
+            )
+            SettingsDivider()
+            SettingsNavRow(
+                title = stringResource(R.string.pref_doh_provider_title),
+                subtitle = stringResource(R.string.pref_doh_provider_summary),
+                value = dohProviderDisplayName(dohProvider),
+                icon = Icons.Outlined.AdminPanelSettings,
+                onClick = { showDohProviderDialog = true }
+            )
+            SettingsDivider()
+            val totalZapperRulesCount = remember(allCustomZapperRules) {
+                allCustomZapperRules.values.sumOf { it.size }
+            }
+            SettingsNavRow(
+                title = stringResource(R.string.pref_adshield_rules_title),
+                subtitle = stringResource(
+                    R.string.pref_adshield_rules_summary,
+                    adBlockDisabledDomains.size,
+                    totalZapperRulesCount,
+                    customAbpRules.size
+                ),
+                icon = Icons.Outlined.Code,
+                onClick = { showAdShieldRulesDialog = true }
             )
             SettingsDivider()
             SettingsNavRow(
@@ -718,6 +940,39 @@ fun SettingsScreen(
                     }
                 }
             )
+            SettingsDivider()
+            SettingsNavRow(
+                title = stringResource(R.string.backup_export_title),
+                subtitle = stringResource(R.string.backup_export_summary),
+                icon = Icons.Outlined.Save,
+                onClick = {
+                    if (!isQuantumActionRunning) {
+                        showBackupExportDialog = true
+                    }
+                }
+            )
+            SettingsDivider()
+            SettingsNavRow(
+                title = stringResource(R.string.backup_import_title),
+                subtitle = stringResource(R.string.backup_import_summary),
+                icon = Icons.Outlined.FolderOpen,
+                onClick = {
+                    if (!isQuantumActionRunning) {
+                        importBackupPickerLauncher.launch(arrayOf("*/*"))
+                    }
+                }
+            )
+            SettingsDivider()
+            SettingsNavRow(
+                title = stringResource(R.string.audit_export_title),
+                subtitle = stringResource(R.string.audit_export_summary),
+                icon = Icons.Outlined.Description,
+                onClick = {
+                    if (!isQuantumActionRunning) {
+                        exportAuditLogLauncher.launch("alex_security_audit_signed.txt")
+                    }
+                }
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -1033,6 +1288,46 @@ fun SettingsScreen(
     @Composable
     fun renderPasswordsAndAutofillSection() {
         SettingsSection(title = stringResource(R.string.settings_cat_passwords)) {
+            SettingsNavRow(
+                title = stringResource(R.string.vault_open_title),
+                subtitle = stringResource(R.string.vault_open_summary),
+                value = stringResource(R.string.vault_count_badge, savedPasswords.size),
+                icon = Icons.Outlined.Key,
+                onClick = { showPasswordVaultDialog = true }
+            )
+            SettingsDivider()
+            SettingsSwitchRow(
+                title = stringResource(R.string.vault_biometric_lock_title),
+                subtitle = stringResource(R.string.vault_biometric_lock_summary),
+                icon = Icons.Outlined.Fingerprint,
+                checked = vaultBiometricLockEnabled,
+                onCheckedChange = { enableLock ->
+                    if (enableLock) {
+                        viewModel.setVaultBiometricLockEnabled(true)
+                    } else {
+                        val availability = com.example.manager.BiometricLockManager.checkAvailability(context)
+                        val activity = com.example.manager.BiometricLockManager.findFragmentActivity(context)
+                        if (availability == com.example.manager.BiometricLockManager.BiometricAvailability.AVAILABLE && activity != null) {
+                            com.example.manager.BiometricLockManager.authenticateForPasswordVault(
+                                activity = activity,
+                                title = context.getString(R.string.vault_biometric_disable_title),
+                                subtitle = context.getString(R.string.vault_biometric_disable_subtitle),
+                                onSuccess = { viewModel.setVaultBiometricLockEnabled(false) },
+                                onError = { err ->
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.vault_auth_error_toast, err),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+                        } else {
+                            viewModel.setVaultBiometricLockEnabled(false)
+                        }
+                    }
+                }
+            )
+            SettingsDivider()
             SettingsSwitchRow(
                 title = stringResource(R.string.pref_save_passwords_title),
                 subtitle = stringResource(R.string.pref_save_passwords_summary),

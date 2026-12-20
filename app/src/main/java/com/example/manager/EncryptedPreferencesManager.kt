@@ -194,6 +194,12 @@ object EncryptedPreferencesManager {
             val securitySensitiveLegacyDenyKeys = setOf(
                 "pq_script_signing_enforced",
                 "strict_quantum_tls_enabled",
+                "vault_biometric_lock_enabled",
+                "pq_password_vault_dek_v1",
+                "doh_provider_v1",
+                "custom_doh_url_v1",
+                "custom_abp_filter_rules_v1",
+                "reading_list_index_v1",
                 "installed_extensions_pq_sig_v1",
                 "custom_js_scripts_pq_sig_v1",
                 "db_passphrase_pq_envelope_v1",

@@ -16,12 +16,19 @@ class BrowserRepository(private val dbProvider: () -> AppDatabase) {
     private val bookmarkDao: BookmarkDao
         get() = dbProvider().bookmarkDao()
 
+    private val passwordDao: PasswordDao
+        get() = dbProvider().passwordDao()
+
     val allHistory: Flow<List<HistoryItem>> = flow {
         emitAll(historyDao.getAllHistory())
     }.flowOn(Dispatchers.IO)
 
     val allBookmarks: Flow<List<BookmarkItem>> = flow {
         emitAll(bookmarkDao.getAllBookmarks())
+    }.flowOn(Dispatchers.IO)
+
+    val allPasswords: Flow<List<PasswordItem>> = flow {
+        emitAll(passwordDao.getAllPasswords())
     }.flowOn(Dispatchers.IO)
 
     suspend fun addHistory(title: String, url: String) = withContext(Dispatchers.IO) {
@@ -57,6 +64,22 @@ class BrowserRepository(private val dbProvider: () -> AppDatabase) {
 
     suspend fun clearBookmarks() = withContext(Dispatchers.IO) {
         bookmarkDao.clearAllBookmarks()
+    }
+
+    suspend fun getPasswordsForOrigin(origin: String): List<PasswordItem> = withContext(Dispatchers.IO) {
+        passwordDao.getPasswordsForOrigin(origin)
+    }
+
+    suspend fun upsertPassword(item: PasswordItem) = withContext(Dispatchers.IO) {
+        passwordDao.upsertPassword(item)
+    }
+
+    suspend fun deletePassword(id: String) = withContext(Dispatchers.IO) {
+        passwordDao.deletePassword(id)
+    }
+
+    suspend fun clearAllPasswords() = withContext(Dispatchers.IO) {
+        passwordDao.clearAllPasswords()
     }
 }
 

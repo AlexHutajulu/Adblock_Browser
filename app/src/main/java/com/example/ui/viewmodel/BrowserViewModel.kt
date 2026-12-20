@@ -43,7 +43,9 @@ data class BrowserTab(
     val loadError: String? = null,
     val isPlayingAudio: Boolean = false,
     val isMuted: Boolean = false,
-    val isSuspended: Boolean = false
+    val isSuspended: Boolean = false,
+    val isPinned: Boolean = false,
+    val groupName: String? = null
 )
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
@@ -295,6 +297,132 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _adguardDnsLayerEnabled = MutableStateFlow(settings.adguardDnsLayerEnabled)
     val adguardDnsLayerEnabled = _adguardDnsLayerEnabled.asStateFlow()
 
+    private val _dohProvider = MutableStateFlow(settings.dohProvider)
+    val dohProvider = _dohProvider.asStateFlow()
+
+    private val _customDohUrl = MutableStateFlow(settings.customDohUrl)
+    val customDohUrl = _customDohUrl.asStateFlow()
+
+    private val _customAbpRules = MutableStateFlow(settings.getCustomAbpRules())
+    val customAbpRules = _customAbpRules.asStateFlow()
+
+    private val _readingListItems = MutableStateFlow(
+        com.example.manager.PageExportManager.loadReadingList(application)
+    )
+    val readingListItems = _readingListItems.asStateFlow()
+
+    private val _showReadingListDialog = MutableStateFlow(false)
+    val showReadingListDialog = _showReadingListDialog.asStateFlow()
+
+    fun setReadingListVisible(visible: Boolean) {
+        if (visible) {
+            _readingListItems.value = com.example.manager.PageExportManager.loadReadingList(getApplication())
+        }
+        _showReadingListDialog.value = visible
+    }
+
+    fun saveCurrentPageToReadingList(
+        webView: WebView?,
+        tab: BrowserTab,
+        onComplete: (saved: Boolean, blockedIncognito: Boolean) -> Unit
+    ) {
+        if (tab.isPrivate) {
+            onComplete(false, true)
+            return
+        }
+        if (!com.example.manager.PageExportManager.canSaveForReadingList(tab.url, isPrivate = false)) {
+            onComplete(false, false)
+            return
+        }
+
+        val appCtx = getApplication<Application>()
+        val persistSnapshot: (com.example.manager.PageExportManager.ExtractedArticle) -> Unit = { article ->
+            viewModelScope.launch(Dispatchers.IO) {
+                val saved = com.example.manager.PageExportManager.saveReadingListItem(
+                    context = appCtx,
+                    url = tab.url,
+                    title = article.title.ifBlank { tab.title },
+                    excerpt = article.excerpt,
+                    bodyText = article.body,
+                    isPrivate = false
+                )
+                if (saved != null) {
+                    _readingListItems.value = com.example.manager.PageExportManager.loadReadingList(appCtx)
+                    val archiveFile = com.example.manager.PageExportManager.getArchiveTargetFile(appCtx, saved.id)
+                    withContext(Dispatchers.Main) {
+                        if (webView != null && archiveFile != null) {
+                            runCatching {
+                                webView.saveWebArchive(archiveFile.absolutePath, false) { savedPath ->
+                                    if (!savedPath.isNullOrBlank()) {
+                                        viewModelScope.launch(Dispatchers.IO) {
+                                            _readingListItems.value =
+                                                com.example.manager.PageExportManager.markArchiveSaved(appCtx, saved.id)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        onComplete(true, false)
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        onComplete(false, false)
+                    }
+                }
+            }
+        }
+
+        if (webView != null) {
+            try {
+                webView.evaluateJavascript(com.example.manager.PageExportManager.ARTICLE_EXTRACT_JS) { rawJson ->
+                    val article = com.example.manager.PageExportManager.parseExtractedArticleJson(rawJson, tab.title)
+                    persistSnapshot(article)
+                }
+            } catch (_: Exception) {
+                persistSnapshot(
+                    com.example.manager.PageExportManager.ExtractedArticle(
+                        title = tab.title,
+                        excerpt = "",
+                        body = ""
+                    )
+                )
+            }
+        } else {
+            persistSnapshot(
+                com.example.manager.PageExportManager.ExtractedArticle(
+                    title = tab.title,
+                    excerpt = "",
+                    body = ""
+                )
+            )
+        }
+    }
+
+    fun toggleReadingListRead(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _readingListItems.value = com.example.manager.PageExportManager.toggleReadState(getApplication(), id)
+        }
+    }
+
+    fun deleteReadingListItem(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _readingListItems.value = com.example.manager.PageExportManager.deleteItem(getApplication(), id)
+        }
+    }
+
+    fun clearReadingList() {
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.manager.PageExportManager.clearAll(getApplication())
+            _readingListItems.value = emptyList()
+        }
+    }
+
+    fun openReadingListItemInNewTab(url: String) {
+        if (!com.example.manager.SecurityGuardEngine.isSafeWebNavigationUrl(url)) return
+        _showReadingListDialog.value = false
+        addNewTab(url = url, isPrivate = false)
+    }
+
     private val _privacyShieldMode = MutableStateFlow(settings.privacyShieldMode)
     val privacyShieldMode = _privacyShieldMode.asStateFlow()
 
@@ -517,6 +645,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _adBlockDisabledDomains.value = settings.getAdBlockDisabledDomains()
     }
 
+    fun addWhitelistedDomain(rawInput: String): Boolean {
+        val normalized = normalizeWhitelistDomainInput(rawInput)
+        if (normalized.isEmpty()) return false
+        setAdBlockDisabledForDomain(normalized, true)
+        return true
+    }
+
+    fun removeWhitelistedDomain(domain: String) {
+        setAdBlockDisabledForDomain(domain, false)
+    }
+
+    fun clearAllAdBlockExceptions() {
+        settings.clearAdBlockExceptions()
+        _adBlockDisabledDomains.value = emptySet()
+    }
+
     fun getBlockedLogsForPage(url: String): List<com.yourbrowser.adblock.BlockedRequest> {
         return com.yourbrowser.adblock.AlexShieldV5LogStore.getBlockedLogsForPage(url)
     }
@@ -579,6 +723,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _zapperRulesVersion = MutableStateFlow(0)
     val zapperRulesVersion = _zapperRulesVersion.asStateFlow()
 
+    private fun loadSanitizedZapperMap(): Map<String, List<String>> {
+        val raw = settings.getAllCustomZapperRules()
+        val result = java.util.TreeMap<String, List<String>>()
+        for ((host, selectors) in raw) {
+            val valid = selectors.filter { isValidZapperSelector(it) }
+            if (valid.isNotEmpty()) {
+                result[host] = valid
+            }
+        }
+        return result
+    }
+
+    private val _allCustomZapperRules = MutableStateFlow(loadSanitizedZapperMap())
+    val allCustomZapperRules = _allCustomZapperRules.asStateFlow()
+
     fun setElementZapperActive(active: Boolean) {
         if (active) {
             _zapperSessionToken.value = java.util.UUID.randomUUID().toString()
@@ -625,6 +784,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!current.contains(cleanSelector) && current.size < MAX_ZAPPER_RULES_PER_HOST) {
             current.add(cleanSelector)
             settings.saveCustomZapperRules(norm, current)
+            _allCustomZapperRules.value = loadSanitizedZapperMap()
             _zapperRulesVersion.update { it + 1 }
         }
         _zapperPreviewSelector.value = ""
@@ -638,15 +798,78 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (current.isEmpty()) return false
         current.removeAt(current.lastIndex)
         settings.saveCustomZapperRules(norm, current)
+        _allCustomZapperRules.value = loadSanitizedZapperMap()
         _zapperRulesVersion.update { it + 1 }
         return true
+    }
+
+    fun removeCustomZapperRule(host: String, selector: String) {
+        val norm = host.lowercase().trim().removePrefix("www.")
+        if (norm.isBlank()) return
+        val current = settings.getCustomZapperRules(norm)
+            .filterNot { it.trim() == selector.trim() }
+        settings.saveCustomZapperRules(norm, current)
+        _allCustomZapperRules.value = loadSanitizedZapperMap()
+        _zapperRulesVersion.update { it + 1 }
     }
 
     fun clearCustomZapperRulesForHost(host: String) {
         val norm = host.lowercase().trim().removePrefix("www.")
         if (norm.isBlank()) return
         settings.saveCustomZapperRules(norm, emptyList())
+        _allCustomZapperRules.value = loadSanitizedZapperMap()
         _zapperRulesVersion.update { it + 1 }
+    }
+
+    fun clearAllCustomZapperRules() {
+        settings.clearAllCustomZapperRules()
+        _allCustomZapperRules.value = emptyMap()
+        _zapperRulesVersion.update { it + 1 }
+    }
+
+    fun addCustomAbpRule(rawRule: String): com.example.manager.FilterListManager.CustomRuleValidationError? {
+        val (cleanRule, err) = com.example.manager.FilterListManager.validateCustomAbpRule(rawRule)
+        if (err != null || cleanRule == null) {
+            return err ?: com.example.manager.FilterListManager.CustomRuleValidationError.UNPARSEABLE
+        }
+        val current = _customAbpRules.value.toMutableList()
+        if (!current.contains(cleanRule)) {
+            if (current.size >= com.example.manager.SettingsManager.MAX_CUSTOM_ABP_RULES) {
+                return com.example.manager.FilterListManager.CustomRuleValidationError.TOO_LONG
+            }
+            current.add(0, cleanRule)
+            settings.saveCustomAbpRules(current)
+            val saved = settings.getCustomAbpRules()
+            _customAbpRules.value = saved
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    com.example.manager.FilterListManager.reloadWithCustomRules(getApplication(), saved)
+                }
+            }
+        }
+        return null
+    }
+
+    fun removeCustomAbpRule(rule: String) {
+        val updated = _customAbpRules.value.filterNot { it == rule }
+        settings.saveCustomAbpRules(updated)
+        val saved = settings.getCustomAbpRules()
+        _customAbpRules.value = saved
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.example.manager.FilterListManager.reloadWithCustomRules(getApplication(), saved)
+            }
+        }
+    }
+
+    fun clearAllCustomAbpRules() {
+        settings.saveCustomAbpRules(emptyList())
+        _customAbpRules.value = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.example.manager.FilterListManager.reloadWithCustomRules(getApplication(), emptyList())
+            }
+        }
     }
 
     private val _hibernateInactiveTabsSignal = MutableStateFlow(0L)
@@ -1022,6 +1245,94 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         saveCurrentTabsToPreferences()
     }
 
+    fun togglePinTab(tabId: String) {
+        _tabs.update { current ->
+            val toggled = current.map { tab ->
+                if (tab.id == tabId) tab.copy(isPinned = !tab.isPinned) else tab
+            }
+            val pinned = toggled.filter { it.isPinned }
+            val unpinned = toggled.filter { !it.isPinned }
+            pinned + unpinned
+        }
+        saveCurrentTabsToPreferences()
+    }
+
+    fun setTabGroup(tabId: String, rawGroupName: String?) {
+        val clean = normalizeTabGroupName(rawGroupName)
+        _tabs.update { current ->
+            current.map { tab ->
+                if (tab.id == tabId) tab.copy(groupName = clean) else tab
+            }
+        }
+        saveCurrentTabsToPreferences()
+    }
+
+    fun duplicateTab(tabId: String) {
+        val current = _tabs.value
+        val idx = current.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val source = current[idx]
+        val duplicated = BrowserTab(
+            url = source.url,
+            title = source.title,
+            isPrivate = source.isPrivate,
+            isPinned = false,
+            groupName = source.groupName
+        )
+        val updated = current.toMutableList().apply {
+            add(idx + 1, duplicated)
+        }
+        _tabs.value = updated
+        _activeTabId.value = duplicated.id
+        if (duplicated.url.isNotBlank() && duplicated.url != "about:blank") {
+            _navigationActions.update { it + (duplicated.id to NavigationAction.LoadUrl(duplicated.url)) }
+        }
+        saveCurrentTabsToPreferences()
+    }
+
+    fun closeAllUnpinnedTabs(isIncognito: Boolean = false) {
+        val toClose = _tabs.value.filter { it.isPrivate == isIncognito && !it.isPinned }
+        if (toClose.isEmpty()) return
+        toClose.forEach { tab ->
+            if (!tab.isPrivate) _closedTabs.add(tab)
+            cleanupClosedTabState(tab.id)
+        }
+        val remaining = _tabs.value.filterNot { tab -> toClose.any { it.id == tab.id } }
+        val finalTabs = if (remaining.none { !it.isPrivate } && !isIncognito) {
+            val newTab = BrowserTab(url = "", title = "New Tab", isPrivate = false)
+            remaining + newTab
+        } else if (remaining.isEmpty()) {
+            listOf(BrowserTab(url = "", title = "New Tab", isPrivate = false))
+        } else {
+            remaining
+        }
+        _tabs.value = finalTabs
+        if (finalTabs.none { it.id == _activeTabId.value }) {
+            val preferred = finalTabs.lastOrNull { it.isPrivate == isIncognito } ?: finalTabs.last()
+            _activeTabId.value = preferred.id
+        }
+        if (isIncognito && finalTabs.none { it.isPrivate }) {
+            onAllPrivateTabsClosed()
+        }
+        saveCurrentTabsToPreferences()
+    }
+
+    fun closeOtherTabs(keepTabId: String) {
+        val current = _tabs.value
+        val keepTab = current.find { it.id == keepTabId } ?: return
+        val toClose = current.filter {
+            it.isPrivate == keepTab.isPrivate && it.id != keepTabId && !it.isPinned
+        }
+        if (toClose.isEmpty()) return
+        toClose.forEach { tab ->
+            if (!tab.isPrivate) _closedTabs.add(tab)
+            cleanupClosedTabState(tab.id)
+        }
+        _tabs.value = current.filterNot { tab -> toClose.any { it.id == tab.id } }
+        _activeTabId.value = keepTabId
+        saveCurrentTabsToPreferences()
+    }
+
     fun removeTab(tabId: String) {
         val oldTabs = _tabs.value
         val tabToRemove = oldTabs.find { it.id == tabId }
@@ -1300,6 +1611,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         settings.adguardDnsLayerEnabled = enabled
         _adguardDnsLayerEnabled.value = enabled
         com.yourbrowser.adblock.AdGuardDnsFilter.setEnabled(enabled)
+    }
+
+    fun setDohProvider(
+        provider: com.yourbrowser.adblock.DohProvider,
+        customUrl: String = _customDohUrl.value
+    ): Boolean {
+        val trimmedUrl = customUrl.trim()
+        if (provider == com.yourbrowser.adblock.DohProvider.CUSTOM &&
+            !com.yourbrowser.adblock.AdGuardDnsFilter.isValidCustomDohUrl(trimmedUrl, resolveDns = false)
+        ) {
+            return false
+        }
+        if (provider == com.yourbrowser.adblock.DohProvider.CUSTOM) {
+            settings.customDohUrl = trimmedUrl
+            _customDohUrl.value = trimmedUrl
+        }
+        settings.dohProvider = provider
+        _dohProvider.value = provider
+        com.yourbrowser.adblock.AdGuardDnsFilter.configureProvider(provider, trimmedUrl)
+        return true
     }
 
     fun setPrivacyShieldMode(mode: com.example.manager.PrivacyShieldMode) {
@@ -1972,6 +2303,278 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isSavePasswordsEnabled = MutableStateFlow(settings.isSavePasswordsEnabled)
     val isSavePasswordsEnabled = _isSavePasswordsEnabled.asStateFlow()
 
+    val savedPasswordsState: StateFlow<List<com.example.data.PasswordItem>> = repository.allPasswords
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _vaultBiometricLockEnabled = MutableStateFlow(settings.vaultBiometricLockEnabled)
+    val vaultBiometricLockEnabled: StateFlow<Boolean> = _vaultBiometricLockEnabled.asStateFlow()
+
+    private val _isPasswordVaultUnlocked = MutableStateFlow(false)
+    val isPasswordVaultUnlocked: StateFlow<Boolean> = _isPasswordVaultUnlocked.asStateFlow()
+
+    fun setVaultBiometricLockEnabled(enabled: Boolean) {
+        settings.vaultBiometricLockEnabled = enabled
+        _vaultBiometricLockEnabled.value = enabled
+        if (enabled) {
+            _isPasswordVaultUnlocked.value = false
+        }
+    }
+
+    fun unlockPasswordVault() {
+        _isPasswordVaultUnlocked.value = true
+    }
+
+    fun lockPasswordVault() {
+        _isPasswordVaultUnlocked.value = false
+    }
+
+    fun savePasswordCredential(
+        originInput: String,
+        siteName: String,
+        username: String,
+        password: String,
+        notes: String = "",
+        existingId: String? = null,
+        existingCreatedAt: Long? = null,
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = try {
+                val encryptedItem = com.example.manager.PasswordVaultManager.createEncryptedItem(
+                    context = getApplication(),
+                    originInput = originInput,
+                    siteName = siteName,
+                    username = username,
+                    password = password,
+                    notes = notes,
+                    existingId = existingId,
+                    existingCreatedAt = existingCreatedAt
+                )
+                repository.upsertPassword(encryptedItem)
+                Result.success(Unit)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onComplete(result)
+            }
+        }
+    }
+
+    fun decryptPasswordCredential(
+        item: com.example.data.PasswordItem,
+        onComplete: (Result<com.example.manager.PasswordVaultManager.DecryptedPasswordEntry>) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = try {
+                Result.success(com.example.manager.PasswordVaultManager.decryptItem(getApplication(), item))
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onComplete(result)
+            }
+        }
+    }
+
+    fun deletePasswordCredential(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deletePassword(id)
+        }
+    }
+
+    fun clearAllSavedPasswords() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearAllPasswords()
+        }
+    }
+
+    // --- Post-Quantum Encrypted Backup (.alexvault AQP1) & Signed Audit Log Export ---
+
+    fun exportEncryptedBackupToUri(
+        uri: android.net.Uri,
+        passphrase: CharArray,
+        includePasswords: Boolean,
+        onComplete: (Result<com.example.crypto.QuantumBackupManager.BackupPayload>) -> Unit
+    ) {
+        if (_isQuantumActionRunning.value) {
+            com.example.crypto.PostQuantumCryptoEngine.wipeChars(passphrase)
+            return
+        }
+        _isQuantumActionRunning.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = try {
+                val appCtx = getApplication<Application>()
+                val payload = com.example.crypto.QuantumBackupManager.collectPayload(
+                    context = appCtx,
+                    bookmarks = bookmarksState.value,
+                    quickLinks = _quickLinks.value,
+                    adBlockWhitelist = _adBlockDisabledDomains.value,
+                    encryptedPasswords = savedPasswordsState.value,
+                    includePasswords = includePasswords
+                )
+                val sealed = com.example.crypto.QuantumBackupManager.sealBackup(
+                    payload = payload,
+                    passphrase = passphrase
+                )
+                com.example.crypto.QuantumBackupManager.writeBytesToUri(appCtx, uri, sealed)
+                com.example.manager.SecurityLogger.logSecurityEvent(
+                    type = com.example.manager.SecurityLogger.EventType.CRYPTO_SELF_TEST_PASSED,
+                    component = "QuantumBackup",
+                    message = "Exported AQP1 encrypted backup (bookmarks=${payload.bookmarks.size}, passwords=${payload.passwords.size})",
+                    severity = "INFO"
+                )
+                com.example.crypto.QuantumKeyVault.refreshPosture(appCtx)
+                Result.success(payload)
+            } catch (t: Throwable) {
+                com.example.crypto.PostQuantumCryptoEngine.wipeChars(passphrase)
+                Result.failure(t)
+            } finally {
+                _isQuantumActionRunning.value = false
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onComplete(result)
+            }
+        }
+    }
+
+    fun importEncryptedBackupFromUri(
+        uri: android.net.Uri,
+        passphrase: CharArray,
+        onComplete: (Result<com.example.crypto.QuantumBackupManager.RestoreSummary>) -> Unit
+    ) {
+        if (_isQuantumActionRunning.value) {
+            com.example.crypto.PostQuantumCryptoEngine.wipeChars(passphrase)
+            return
+        }
+        _isQuantumActionRunning.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = try {
+                val appCtx = getApplication<Application>()
+                val rawBytes = com.example.crypto.QuantumBackupManager.readBoundedBytesFromUri(appCtx, uri)
+                val payload = com.example.crypto.QuantumBackupManager.openBackup(
+                    encryptedBytes = rawBytes,
+                    passphrase = passphrase
+                )
+
+                // 1. Merge Bookmarks (skip duplicate URLs)
+                var bookmarksAdded = 0
+                val existingBookmarkUrls = bookmarksState.value.map { it.url }.toMutableSet()
+                for (bm in payload.bookmarks) {
+                    if (bm.url !in existingBookmarkUrls) {
+                        repository.addBookmark(bm.title, bm.url)
+                        existingBookmarkUrls.add(bm.url)
+                        bookmarksAdded++
+                    }
+                }
+
+                // 2. Merge Quick Links (deduplicate by URL)
+                val currentLinks = com.example.manager.QuickLinkStore.load(appCtx).toMutableList()
+                val existingLinkUrls = currentLinks.map { it.url.lowercase() }.toMutableSet()
+                var quickLinksMerged = 0
+                for (ql in payload.quickLinks) {
+                    if (ql.url.lowercase() !in existingLinkUrls) {
+                        currentLinks.add(ql.copy(position = currentLinks.size))
+                        existingLinkUrls.add(ql.url.lowercase())
+                        quickLinksMerged++
+                    }
+                }
+                if (quickLinksMerged > 0) {
+                    com.example.manager.QuickLinkStore.save(appCtx, currentLinks)
+                    _quickLinks.value = com.example.manager.QuickLinkStore.load(appCtx)
+                }
+
+                // 3. Merge AdBlock Whitelist
+                val existingWhitelist = settings.getAdBlockDisabledDomains()
+                var whitelistAdded = 0
+                for (domain in payload.adBlockWhitelist) {
+                    if (domain !in existingWhitelist) {
+                        settings.setAdBlockDisabledForDomain(domain, true)
+                        whitelistAdded++
+                    }
+                }
+                if (whitelistAdded > 0) {
+                    _adBlockDisabledDomains.value = settings.getAdBlockDisabledDomains()
+                }
+
+                // 4. Re-encrypt & merge Passwords under this device's own PQ Vault DEK
+                val existingCredKeys = savedPasswordsState.value
+                    .map { "${it.origin}|${it.username.lowercase()}" }
+                    .toMutableSet()
+                var passwordsRestored = 0
+                for (pw in payload.passwords) {
+                    val key = "${pw.origin}|${pw.username.lowercase()}"
+                    if (key !in existingCredKeys) {
+                        val encItem = com.example.manager.PasswordVaultManager.createEncryptedItem(
+                            context = appCtx,
+                            originInput = pw.origin,
+                            siteName = pw.siteName,
+                            username = pw.username,
+                            password = pw.password,
+                            notes = pw.notes,
+                            existingCreatedAt = pw.createdAt
+                        )
+                        repository.upsertPassword(encItem)
+                        existingCredKeys.add(key)
+                        passwordsRestored++
+                    }
+                }
+
+                val summary = com.example.crypto.QuantumBackupManager.RestoreSummary(
+                    bookmarksAdded = bookmarksAdded,
+                    quickLinksMerged = quickLinksMerged,
+                    whitelistAdded = whitelistAdded,
+                    passwordsRestored = passwordsRestored
+                )
+                com.example.manager.SecurityLogger.logSecurityEvent(
+                    type = com.example.manager.SecurityLogger.EventType.CRYPTO_SELF_TEST_PASSED,
+                    component = "QuantumBackup",
+                    message = "Restored AQP1 backup (bookmarks=$bookmarksAdded, quickLinks=$quickLinksMerged, whitelist=$whitelistAdded, passwords=$passwordsRestored)",
+                    severity = "INFO"
+                )
+                com.example.crypto.QuantumKeyVault.refreshPosture(appCtx)
+                Result.success(summary)
+            } catch (t: Throwable) {
+                com.example.crypto.PostQuantumCryptoEngine.wipeChars(passphrase)
+                Result.failure(t)
+            } finally {
+                _isQuantumActionRunning.value = false
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onComplete(result)
+            }
+        }
+    }
+
+    fun exportSignedAuditReportToUri(
+        uri: android.net.Uri,
+        onComplete: (Result<Int>) -> Unit
+    ) {
+        if (_isQuantumActionRunning.value) return
+        _isQuantumActionRunning.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = try {
+                val appCtx = getApplication<Application>()
+                val reportText = com.example.manager.SecurityLogger.exportSignedAuditReport(appCtx)
+                val count = com.example.manager.SecurityLogger.getAuditChainLength()
+                com.example.crypto.QuantumBackupManager.writeBytesToUri(
+                    appCtx,
+                    uri,
+                    reportText.toByteArray(Charsets.UTF_8)
+                )
+                com.example.crypto.QuantumKeyVault.refreshPosture(appCtx)
+                Result.success(count)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            } finally {
+                _isQuantumActionRunning.value = false
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                onComplete(result)
+            }
+        }
+    }
+
     fun setSavePasswordsEnabled(enabled: Boolean) {
         settings.isSavePasswordsEnabled = enabled
         _isSavePasswordsEnabled.value = enabled
@@ -2158,6 +2761,52 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         const val MAX_CONSOLE_ENTRIES_PER_SECOND = 60
         const val MAX_ZAPPER_RULES_PER_HOST = 100
         private val ZAPPER_TAG_SANITIZE_REGEX = Regex("[^a-zA-Z0-9_-]")
+
+        fun normalizeTabGroupName(raw: String?): String? {
+            val cleaned = raw.orEmpty()
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(24)
+            return cleaned.ifEmpty { null }
+        }
+
+        fun filterAndOrderTabs(
+            tabs: List<BrowserTab>,
+            isIncognito: Boolean,
+            query: String = "",
+            selectedGroup: String? = null,
+            pinnedOnly: Boolean = false
+        ): List<BrowserTab> {
+            val q = query.trim().lowercase(java.util.Locale.US)
+            val scoped = tabs.filter { tab ->
+                if (tab.isPrivate != isIncognito) return@filter false
+                if (pinnedOnly && !tab.isPinned) return@filter false
+                if (!selectedGroup.isNullOrBlank() && tab.groupName != selectedGroup) return@filter false
+                if (q.isNotEmpty()) {
+                    val matchesTitle = tab.title.lowercase(java.util.Locale.US).contains(q)
+                    val matchesUrl = tab.url.lowercase(java.util.Locale.US).contains(q)
+                    val matchesGroup = tab.groupName?.lowercase(java.util.Locale.US)?.contains(q) == true
+                    if (!matchesTitle && !matchesUrl && !matchesGroup) return@filter false
+                }
+                true
+            }
+            val pinned = scoped.filter { it.isPinned }
+            val unpinned = scoped.filter { !it.isPinned }
+            return pinned + unpinned
+        }
+
+        fun normalizeWhitelistDomainInput(raw: String): String {
+            var cleaned = raw.trim().lowercase(java.util.Locale.US)
+            if (cleaned.isEmpty()) return ""
+            cleaned = cleaned.removePrefix("https://").removePrefix("http://")
+            cleaned = cleaned.substringBefore('/').substringBefore('?').substringBefore('#')
+            cleaned = cleaned.substringBefore(':').trimEnd('.').removePrefix("www.")
+            if (cleaned.isEmpty() || cleaned.length > 253 || !cleaned.contains('.')) return ""
+            if (cleaned.startsWith('.') || cleaned.startsWith('-') || cleaned.endsWith('-')) return ""
+            if (!cleaned.all { it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '-' }) return ""
+            if (cleaned.contains("..")) return ""
+            return cleaned
+        }
 
         fun isValidZapperSelector(raw: String): Boolean {
             val trimmed = raw.trim()

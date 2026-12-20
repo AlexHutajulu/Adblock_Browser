@@ -130,8 +130,9 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   
-  // Security: Encrypted SharedPreferences, Database Encryption & Post-Quantum Cryptography (NIST FIPS 203/204)
+  // Security: Encrypted SharedPreferences, Biometric Lock, Database Encryption & Post-Quantum Cryptography (NIST FIPS 203/204)
   implementation(libs.androidx.security.crypto)
+  implementation(libs.androidx.biometric)
   implementation(libs.sqlcipher.android)
   implementation(libs.bouncycastle.bcprov)
   

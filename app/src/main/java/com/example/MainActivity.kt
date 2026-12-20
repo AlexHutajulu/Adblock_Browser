@@ -141,10 +141,13 @@ class MainActivity : AppCompatActivity() {
 
         val initialSettings = com.example.manager.SettingsManager(this)
         val initialDnsLayerEnabled = initialSettings.adguardDnsLayerEnabled
+        val initialDohProvider = initialSettings.dohProvider
+        val initialCustomDohUrl = initialSettings.customDohUrl
         val initialStrictQuantumTls = initialSettings.strictQuantumTlsEnabled
         com.example.crypto.QuantumTlsHardening.setStrictTls13Mode(initialStrictQuantumTls)
         lifecycleScope.launch(Dispatchers.IO) {
             com.example.manager.FaviconStore.init(applicationContext)
+            com.yourbrowser.adblock.AdGuardDnsFilter.configureProvider(initialDohProvider, initialCustomDohUrl)
             com.yourbrowser.adblock.AdGuardDnsFilter.setEnabled(initialDnsLayerEnabled)
             com.example.crypto.QuantumKeyVault.initializeAndRefreshPosture(applicationContext)
         }
@@ -323,6 +326,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (::viewModel.isInitialized) {
+            viewModel.lockPasswordVault()
+        }
         val hasAudioTab = viewModel.tabs.value.any { it.isPlayingAudio } ||
             com.example.manager.BackgroundMediaController.isPlaying
         if (!viewModel.backgroundPlaybackEnabled.value && !viewModel.isPipMode.value && !hasAudioTab) {

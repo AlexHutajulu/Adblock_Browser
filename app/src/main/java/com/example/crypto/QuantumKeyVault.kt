@@ -376,8 +376,15 @@ object QuantumKeyVault {
                 val newKemPair = PostQuantumCryptoEngine.generateHybridKemKeyPair()
                 val newSigPair = PostQuantumCryptoEngine.generateHybridSigningKeyPair()
 
-                // 1. Re-wrap existing PQ database passphrase envelope BEFORE committing new keys
+                // 1. Re-wrap existing PQ database passphrase envelope and Password Vault DEK BEFORE committing new keys
                 val newDbEnvelope: String? = com.example.data.AppDatabaseEncrypted.prepareRotatedEnvelopeIfPresent(
+                    prefs = prefs,
+                    oldKemPrivateKey = oldKemPriv,
+                    oldSigPublicKey = oldSigPriv.publicKey(),
+                    newKemPublicKey = newKemPair.publicKey,
+                    newSigPrivateKey = newSigPair.privateKey
+                )
+                val newVaultDekEnvelope: String? = com.example.manager.PasswordVaultManager.prepareRotatedDekEnvelopeIfPresent(
                     prefs = prefs,
                     oldKemPrivateKey = oldKemPriv,
                     oldSigPublicKey = oldSigPriv.publicKey(),
@@ -400,6 +407,9 @@ object QuantumKeyVault {
                     .putLong(KEY_CREATED_AT, now)
                 if (newDbEnvelope != null) {
                     editor.putString(com.example.data.AppDatabaseEncrypted.KEY_DB_PASSPHRASE_PQ_ENVELOPE, newDbEnvelope)
+                }
+                if (newVaultDekEnvelope != null) {
+                    editor.putString(com.example.manager.PasswordVaultManager.KEY_VAULT_DEK_PQ_ENVELOPE, newVaultDekEnvelope)
                 }
 
                 // Atomically re-sign persisted extensions and custom JS stores inside the SAME commit()

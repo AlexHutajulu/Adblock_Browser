@@ -99,6 +99,45 @@ object SearchEngineManager {
         return "${selectedEngine.queryUrl}$encodedQuery"
     }
 
+    private const val MAX_PASTE_AND_GO_LENGTH = 2048
+    private val BLOCKED_PASTE_SCHEMES = listOf(
+        "javascript:",
+        "vbscript:",
+        "data:",
+        "file:",
+        "content:",
+        "intent:"
+    )
+
+    /**
+     * Sanitizes clipboard text read on explicit user tap of "Paste & Go".
+     * Never called passively on focus (avoids Android 12+ silent clipboard reads).
+     * Strips control characters, caps length, and rejects dangerous active/local URI schemes.
+     */
+    fun sanitizeClipboardForPasteAndGo(raw: CharSequence?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.toString()
+            .replace("\u0000", "")
+            .replace('\r', ' ')
+            .replace('\n', ' ')
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+            .take(MAX_PASTE_AND_GO_LENGTH)
+        if (cleaned.isEmpty()) return null
+        val lower = cleaned.lowercase(java.util.Locale.US)
+        if (BLOCKED_PASTE_SCHEMES.any { lower.startsWith(it) }) return null
+        return cleaned
+    }
+
+    fun isLikelyDirectUrl(input: String): Boolean {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return false
+        return trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true) ||
+            URL_PATTERN.matches(trimmed) ||
+            IPV4_PATTERN.matches(trimmed)
+    }
+
     private fun trimDoubleSpaces(str: String): String {
         return str.replace(WHITESPACE_REGEX, " ")
     }
