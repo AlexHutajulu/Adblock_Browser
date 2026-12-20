@@ -1125,193 +1125,147 @@ private fun ChromeMobileBottomBar(
     val haptic = LocalHapticFeedback.current
     val iconTint = if (isIncognito) ChromeIncognitoText else MaterialTheme.colorScheme.onSurface
     val accentTint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary
-    val canBack = activeTab.canGoBack || (activeTab.url.isNotBlank() && activeTab.url != "about:blank")
+    val isOnWebPage = activeTab.url.isNotBlank() && activeTab.url != "about:blank"
+    val canBack = activeTab.canGoBack || isOnWebPage
+    val barBg = if (isIncognito) ChromeIncognitoSurface else MaterialTheme.colorScheme.surface
+    val dividerColor = if (isIncognito || isDark) Color.White.copy(alpha = 0.10f)
+    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
 
-    BoxWithConstraints(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.navigationBars)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
+        color = barBg,
+        shadowElevation = 0.dp
     ) {
-        val isCompactWidth = maxWidth < 360.dp
-        val barHeight = if (isCompactWidth) 62.dp else 66.dp
-
-        Surface(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (isCompactWidth) 10.dp else 14.dp, vertical = 8.dp)
-                .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                ),
-            shape = RoundedCornerShape(30.dp),
-            color = if (isIncognito) ChromeIncognitoSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (isIncognito) ChromeIncognitoAccent.copy(alpha = 0.28f)
-                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-            ),
-            shadowElevation = 6.dp
+                .windowInsetsPadding(WindowInsets.navigationBars)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                AnimatedVisibility(
-                    visible = shortcutBarVisible && shortcutBarPosition == com.example.manager.ShortcutBarPosition.BOTTOM,
-                    enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
-                    exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+
+            AnimatedVisibility(
+                visible = shortcutBarVisible && shortcutBarPosition == com.example.manager.ShortcutBarPosition.BOTTOM,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ChromeShortcutAndJsBar(
+                        viewModel = viewModel,
+                        activeTab = activeTab,
+                        activeWebView = activeWebView,
+                        isIncognito = isIncognito,
+                        onOpenFindInPage = onOpenFindInPage,
+                        onOpenSecurityShield = onOpenSecurityShield
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onBack()
+                    },
+                    enabled = canBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("mobile_back_button")
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        ChromeShortcutAndJsBar(
-                            viewModel = viewModel,
-                            activeTab = activeTab,
-                            activeWebView = activeWebView,
-                            isIncognito = isIncognito,
-                            onOpenFindInPage = onOpenFindInPage,
-                            onOpenSecurityShield = onOpenSecurityShield
-                        )
-                        HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = if (isIncognito || isDark) Color.White.copy(alpha = 0.12f)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.nav_back),
+                        tint = if (canBack) iconTint else iconTint.copy(alpha = 0.30f),
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(barHeight)
-                        .padding(horizontal = if (isCompactWidth) 6.dp else 10.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onForward()
+                    },
+                    enabled = activeTab.canGoForward,
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onBack()
-                        },
-                        enabled = canBack,
-                        modifier = Modifier.testTag("mobile_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = if (canBack) iconTint else iconTint.copy(alpha = 0.30f),
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onForward()
-                        },
-                        enabled = activeTab.canGoForward
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Forward",
-                            tint = if (activeTab.canGoForward) iconTint else iconTint.copy(alpha = 0.30f),
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-
-                    // 2026 M3 Expressive Primary Squircle Action Button
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onNewTab()
-                        },
-                        shape = RoundedCornerShape(18.dp),
-                        color = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
-                        shadowElevation = 3.dp,
-                        modifier = Modifier
-                            .size(width = if (isCompactWidth) 52.dp else 58.dp, height = 46.dp)
-                            .testTag("mobile_new_tab_orb")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "New Tab",
-                                tint = if (isIncognito) ChromeIncognitoBg else MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-
-                    val shortcutInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(
-                                when {
-                                    shortcutBarVisible && isIncognito -> ChromeIncognitoAccentContainer
-                                    shortcutBarVisible -> MaterialTheme.colorScheme.primaryContainer
-                                    else -> Color.Transparent
-                                }
-                            )
-                            .clickable(
-                                interactionSource = shortcutInteraction,
-                                indication = ripple(bounded = true),
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.setShortcutBarVisible(!shortcutBarVisible)
-                                }
-                            )
-                            .testTag("mobile_toggle_shortcut_bar"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (shortcutBarVisible) Icons.Filled.Bolt else Icons.Outlined.Bolt,
-                            contentDescription = "Pintasan & JS",
-                            tint = when {
-                                shortcutBarVisible && isIncognito -> ChromeIncognitoAccent
-                                shortcutBarVisible -> MaterialTheme.colorScheme.onPrimaryContainer
-                                else -> iconTint
-                            },
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-
-                    ChromeTabCountButton(
-                        count = tabsCount,
-                        isIncognito = isIncognito,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenTabs()
-                        }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = stringResource(R.string.menu_forward),
+                        tint = if (activeTab.canGoForward) iconTint else iconTint.copy(alpha = 0.30f),
+                        modifier = Modifier.size(21.dp)
                     )
+                }
 
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenShield()
-                        }
-                    ) {
-                        BadgedBox(
-                            badge = {
-                                if (adBlockEnabled && pageBlockedCount > 0) {
-                                    Badge(
-                                        containerColor = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
-                                        contentColor = if (isIncognito) ChromeIncognitoBg else MaterialTheme.colorScheme.onPrimary
-                                    ) {
-                                        Text(
-                                            text = if (pageBlockedCount > 99) "99+" else pageBlockedCount.toString(),
-                                            style = MonoBadgeTextStyle.copy(fontSize = 9.sp)
-                                        )
-                                    }
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (isOnWebPage) onHome() else onNewTab()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("mobile_new_tab_orb")
+                ) {
+                    Icon(
+                        imageVector = if (isOnWebPage) Icons.Outlined.Home else Icons.Default.Add,
+                        contentDescription = stringResource(
+                            if (isOnWebPage) R.string.nav_home else R.string.menu_new_tab
+                        ),
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                ChromeTabCountButton(
+                    count = tabsCount,
+                    isIncognito = isIncognito,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenTabs()
+                    }
+                )
+
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenShield()
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (adBlockEnabled && pageBlockedCount > 0) {
+                                Badge(
+                                    containerColor = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
+                                    contentColor = if (isIncognito) ChromeIncognitoBg else MaterialTheme.colorScheme.onPrimary
+                                ) {
+                                    Text(
+                                        text = if (pageBlockedCount > 99) "99+" else pageBlockedCount.toString(),
+                                        style = MonoBadgeTextStyle.copy(fontSize = 9.sp)
+                                    )
                                 }
                             }
-                        ) {
-                            Icon(
-                                imageVector = if (adBlockEnabled) Icons.Filled.Shield else Icons.Outlined.Shield,
-                                contentDescription = "AdShield",
-                                tint = if (adBlockEnabled) accentTint else iconTint.copy(alpha = 0.65f),
-                                modifier = Modifier.size(21.dp)
-                            )
                         }
+                    ) {
+                        Icon(
+                            imageVector = if (adBlockEnabled) Icons.Filled.Shield else Icons.Outlined.Shield,
+                            contentDescription = stringResource(R.string.menu_adshield_guard),
+                            tint = if (adBlockEnabled) accentTint else iconTint.copy(alpha = 0.65f),
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
                 }
             }
@@ -1657,61 +1611,61 @@ fun TabletOrMobileToolbar(
                         Spacer(modifier = Modifier.width(6.dp))
                     }
 
-                    val homeInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .browserSurface(
-                                shape = CircleShape,
-                                isIncognito = isIncognito,
-                                elevation = 1.dp
+                    if (isTablet) {
+                        val homeInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .browserSurface(
+                                    shape = CircleShape,
+                                    isIncognito = isIncognito,
+                                    elevation = 0.dp
+                                )
+                                .clickable(
+                                    interactionSource = homeInteraction,
+                                    indication = ripple(bounded = true)
+                                ) {
+                                    focusManager.clearFocus()
+                                    viewModel.goHome()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Home,
+                                contentDescription = stringResource(R.string.nav_home),
+                                tint = contentTint,
+                                modifier = Modifier.size(20.dp)
                             )
-                            .clickable(
-                                interactionSource = homeInteraction,
-                                indication = ripple(bounded = true)
-                            ) {
-                                focusManager.clearFocus()
-                                viewModel.goHome()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Home,
-                            contentDescription = "Home",
-                            tint = contentTint,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                     }
-
-                    Spacer(modifier = Modifier.width(6.dp))
 
                     val omniboxBorderColor by animateColorAsState(
                         targetValue = when {
                             isOmniboxFocused && isIncognito -> ChromeIncognitoAccent
                             isOmniboxFocused -> MaterialTheme.colorScheme.primary
-                            isIncognito -> ChromeIncognitoAccent.copy(alpha = 0.28f)
-                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
+                            else -> Color.Transparent
                         },
                         label = "omnibox_border"
                     )
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(AdBlockRadius.pill))
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(omniboxBg)
                             .border(
-                                width = if (isOmniboxFocused) 2.dp else 1.dp,
+                                width = if (isOmniboxFocused) 1.5.dp else 0.dp,
                                 color = omniboxBorderColor,
-                                shape = RoundedCornerShape(AdBlockRadius.pill)
+                                shape = RoundedCornerShape(14.dp)
                             )
-                            .padding(horizontal = 6.dp),
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val isHttps = activeTab.url.startsWith("https://", ignoreCase = true)
                         IconButton(
                             onClick = onShowSecurityDashboard,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 imageVector = when {
@@ -1720,7 +1674,7 @@ fun TabletOrMobileToolbar(
                                     isHttps -> Icons.Outlined.Lock
                                     else -> Icons.Outlined.Tune
                                 },
-                                contentDescription = "Info Situs & Keamanan",
+                                contentDescription = stringResource(R.string.menu_page_info),
                                 tint = when {
                                     isUrlInsecure && activeTab.url.isNotBlank() -> MaterialTheme.colorScheme.error
                                     isHttps && !isIncognito -> MaterialTheme.colorScheme.secondary
@@ -1731,8 +1685,6 @@ fun TabletOrMobileToolbar(
                             )
                         }
 
-                        Spacer(modifier = Modifier.width(2.dp))
-
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -1741,7 +1693,10 @@ fun TabletOrMobileToolbar(
                         ) {
                             if (addressInput.isEmpty()) {
                                 Text(
-                                    text = if (isIncognito) "Cari atau ketik URL di Samaran" else "Cari atau ketik alamat web",
+                                    text = stringResource(
+                                        if (isIncognito) R.string.home_incognito_search_placeholder
+                                        else R.string.home_search_placeholder
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                                     color = subTint,
                                     maxLines = 1,
@@ -1775,97 +1730,80 @@ fun TabletOrMobileToolbar(
                         if (addressInput.isNotEmpty() && isOmniboxFocused) {
                             IconButton(
                                 onClick = onClearAddressInput,
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
-                                    contentDescription = "Bersihkan URL",
+                                    contentDescription = stringResource(R.string.tab_search_clear),
                                     tint = subTint,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                        } else {
-                            if (activeTab.url.isNotBlank() && activeTab.url != "about:blank") {
-                                IconButton(
-                                    onClick = { if (activeTab.isLoading) viewModel.stop() else viewModel.reload() },
-                                    modifier = Modifier.size(38.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
-                                        contentDescription = if (activeTab.isLoading) "Hentikan" else "Muat Ulang",
-                                        tint = subTint,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            if (!isCompactToolbarWidth) {
-                                IconButton(
-                                    onClick = {
-                                        viewModel.setDisplayMode(DisplayMode.DESKTOP)
-                                        Toast.makeText(context, "Beralih ke Mode Desktop", Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = Modifier.size(38.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DesktopWindows,
-                                        contentDescription = "Mode Desktop",
-                                        tint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
+                        } else if (activeTab.url.isNotBlank() && activeTab.url != "about:blank") {
+                            IconButton(
+                                onClick = { if (activeTab.isLoading) viewModel.stop() else viewModel.reload() },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                                    contentDescription = stringResource(
+                                        if (activeTab.isLoading) R.string.menu_stop else R.string.menu_refresh
+                                    ),
+                                    tint = subTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
 
                     val extensionsList by viewModel.extensions.collectAsState()
                     val enabledExtCount = remember(extensionsList) { extensionsList.count { it.isEnabled } }
-                    val extInteraction = remember { MutableInteractionSource() }
-
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .browserSurface(
-                                isActive = enabledExtCount > 0,
-                                shape = CircleShape,
-                                isIncognito = isIncognito,
-                                elevation = 1.dp
-                            )
-                            .clickable(
-                                interactionSource = extInteraction,
-                                indication = ripple(bounded = true)
-                            ) { viewModel.setExtensionsHubVisible(true) }
-                            .testTag("toolbar_extensions_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BadgedBox(
-                            badge = {
-                                if (enabledExtCount > 0) {
-                                    Badge { Text(enabledExtCount.toString(), fontSize = 10.sp) }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Extension,
-                                contentDescription = "Ekstensi",
-                                tint = if (enabledExtCount > 0) MaterialTheme.colorScheme.primary else contentTint,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
 
                     if (isTablet) {
+                        val extInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .browserSurface(
+                                    isActive = enabledExtCount > 0,
+                                    shape = CircleShape,
+                                    isIncognito = isIncognito,
+                                    elevation = 0.dp
+                                )
+                                .clickable(
+                                    interactionSource = extInteraction,
+                                    indication = ripple(bounded = true)
+                                ) { viewModel.setExtensionsHubVisible(true) }
+                                .testTag("toolbar_extensions_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (enabledExtCount > 0) {
+                                        Badge { Text(enabledExtCount.toString(), fontSize = 10.sp) }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Extension,
+                                    contentDescription = stringResource(R.string.menu_extensions),
+                                    tint = if (enabledExtCount > 0) MaterialTheme.colorScheme.primary else contentTint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.width(4.dp))
                         val shieldInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .browserSurface(
                                     isActive = adBlockEnabledState,
                                     shape = CircleShape,
                                     isIncognito = isIncognito,
-                                    elevation = 1.dp
+                                    elevation = 0.dp
                                 )
                                 .clickable(
                                     interactionSource = shieldInteraction,
@@ -1883,7 +1821,7 @@ fun TabletOrMobileToolbar(
                             ) {
                                 Icon(
                                     imageVector = if (adBlockEnabledState) Icons.Filled.Shield else Icons.Outlined.Shield,
-                                    contentDescription = "AdShield",
+                                    contentDescription = stringResource(R.string.menu_adshield_guard),
                                     tint = if (adBlockEnabledState) MaterialTheme.colorScheme.primary else subTint,
                                     modifier = Modifier.size(19.dp)
                                 )
@@ -1894,12 +1832,12 @@ fun TabletOrMobileToolbar(
                         val bmarkInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .browserSurface(
                                     isActive = showBookmarks,
                                     shape = CircleShape,
                                     isIncognito = isIncognito,
-                                    elevation = 1.dp
+                                    elevation = 0.dp
                                 )
                                 .clickable(
                                     interactionSource = bmarkInteraction,
@@ -1910,14 +1848,13 @@ fun TabletOrMobileToolbar(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Bookmarks,
-                                contentDescription = "Bookmarks",
+                                contentDescription = stringResource(R.string.menu_bookmarks),
                                 tint = if (showBookmarks) MaterialTheme.colorScheme.primary else contentTint,
                                 modifier = Modifier.size(19.dp)
                             )
                         }
+                        Spacer(modifier = Modifier.width(4.dp))
                     }
-
-                    Spacer(modifier = Modifier.width(4.dp))
 
                     val menuConfig = LocalConfiguration.current
                     val menuStatusBarTop = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
@@ -1926,29 +1863,17 @@ fun TabletOrMobileToolbar(
                         (menuConfig.screenHeightDp.dp - menuStatusBarTop - menuNavBarBottom - 110.dp).coerceAtLeast(240.dp)
                     }
                     val overflowScrollState = rememberScrollState()
-                    val menuBtnInteraction = remember { MutableInteractionSource() }
 
                     Box {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .browserSurface(
-                                    isActive = showOverflowMenu,
-                                    shape = CircleShape,
-                                    isIncognito = isIncognito,
-                                    elevation = 1.dp
-                                )
-                                .clickable(
-                                    interactionSource = menuBtnInteraction,
-                                    indication = ripple(bounded = true)
-                                ) { showOverflowMenu = true },
-                            contentAlignment = Alignment.Center
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = stringResource(R.string.menu_more_options),
                                 tint = contentTint,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
 
@@ -2241,6 +2166,22 @@ fun TabletOrMobileToolbar(
                             onClick = {
                                 showOverflowMenu = false
                                 viewModel.setCustomJsStudioVisible(true)
+                            }
+                        )
+
+                        val shortcutBarVisibleMenu by viewModel.shortcutBarVisible.collectAsState()
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.menu_toggle_shortcut_bar)) },
+                            leadingIcon = { Icon(Icons.Outlined.Bolt, contentDescription = null) },
+                            trailingIcon = {
+                                Checkbox(
+                                    checked = shortcutBarVisibleMenu,
+                                    onCheckedChange = null
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                viewModel.setShortcutBarVisible(!shortcutBarVisibleMenu)
                             }
                         )
 

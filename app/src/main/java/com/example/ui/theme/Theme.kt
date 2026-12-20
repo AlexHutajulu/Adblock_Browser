@@ -67,20 +67,21 @@ data class WindowLayoutProfile(
     val maxWidth: Dp,
     val maxHeight: Dp
 ) {
+    val isExtraSmallWidth: Boolean get() = maxWidth < 340.dp
     val isCompactWidth: Boolean get() = maxWidth < 360.dp
     val isFloatingOrCompactHeight: Boolean get() = maxHeight < 560.dp || maxWidth < 360.dp
     val isTabletOrWide: Boolean get() = maxWidth >= 600.dp && maxHeight >= 480.dp
     val isMediumSplit: Boolean get() = maxWidth in 600.dp..839.dp
     val isExpandedWidth: Boolean get() = maxWidth >= 840.dp
     val horizontalPadding: Dp get() = when {
-        maxWidth < 360.dp -> 12.dp
-        maxWidth < 600.dp -> 16.dp
-        maxWidth < 840.dp -> 20.dp
-        else -> 24.dp
+        maxWidth < 340.dp -> 12.dp
+        maxWidth < 400.dp -> 16.dp
+        maxWidth < 600.dp -> 20.dp
+        maxWidth < 840.dp -> 24.dp
+        else -> 28.dp
     }
     val speedDialColumns: Int get() = when {
-        maxWidth < 300.dp -> 2
-        maxWidth < 360.dp -> 3
+        maxWidth < 340.dp -> 3
         maxWidth < 840.dp -> 4
         else -> 8
     }

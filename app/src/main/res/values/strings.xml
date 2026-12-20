@@ -448,4 +448,19 @@
     <string name="dialog_clear_history_title">Hapus Semua Riwayat?</string>
     <string name="dialog_clear_history_body">Seluruh riwayat kunjungan halaman akan dihapus secara permanen.</string>
     <string name="home_regular_tab">Tab Reguler</string>
+    <string name="home_search_placeholder">Cari atau ketik alamat web</string>
+    <string name="home_search_go">Telusuri</string>
+    <string name="home_shield_status_off">AdShield nonaktif</string>
+    <string name="home_shield_status_active">AdShield aktif (%1$s)</string>
+    <string name="home_shield_status_active_count">AdShield aktif (%1$s) • %2$d diblokir</string>
+    <string name="home_quick_reading">Bacaan</string>
+    <string name="home_incognito_title">Tab Samaran</string>
+    <string name="home_incognito_subtitle">Penjelajahan privat tanpa menyimpan riwayat atau jejak lokal.</string>
+    <string name="home_incognito_search_placeholder">Cari atau ketik URL secara privat</string>
+    <string name="home_incognito_note_1">• Riwayat penjelajahan, pencarian, dan formulir tidak disimpan ke perangkat.</string>
+    <string name="home_incognito_note_2">• Cookie pihak ketiga dan penyimpanan lokal situs diblokir penuh.</string>
+    <string name="home_incognito_note_3">• Pemblokir iklan, pelacak, dan anti-fingerprinting tetap aktif.</string>
+    <string name="nav_back">Kembali</string>
+    <string name="nav_home">Beranda</string>
+    <string name="menu_toggle_shortcut_bar">Bilah Pintasan &amp; JS</string>
 </resources>

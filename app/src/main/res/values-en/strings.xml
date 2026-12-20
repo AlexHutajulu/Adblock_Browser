@@ -448,4 +448,19 @@
     <string name="dialog_clear_history_title">Clear All History?</string>
     <string name="dialog_clear_history_body">All browsing history entries will be permanently deleted.</string>
     <string name="home_regular_tab">Regular Tab</string>
+    <string name="home_search_placeholder">Search or enter web address</string>
+    <string name="home_search_go">Search</string>
+    <string name="home_shield_status_off">AdShield is off</string>
+    <string name="home_shield_status_active">AdShield active (%1$s)</string>
+    <string name="home_shield_status_active_count">AdShield active (%1$s) • %2$d blocked</string>
+    <string name="home_quick_reading">Reading</string>
+    <string name="home_incognito_title">Private Tab</string>
+    <string name="home_incognito_subtitle">Private browsing with no local history or session trace.</string>
+    <string name="home_incognito_search_placeholder">Search or enter URL privately</string>
+    <string name="home_incognito_note_1">• Browsing history, searches, and form entries are never saved to disk.</string>
+    <string name="home_incognito_note_2">• Third-party cookies and persistent site storage are blocked.</string>
+    <string name="home_incognito_note_3">• Ad blocker, tracker protection, and anti-fingerprinting stay active.</string>
+    <string name="nav_back">Back</string>
+    <string name="nav_home">Home</string>
+    <string name="menu_toggle_shortcut_bar">Shortcut &amp; JS Bar</string>
 </resources>
