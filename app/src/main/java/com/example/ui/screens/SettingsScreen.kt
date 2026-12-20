@@ -52,7 +52,6 @@ import com.example.ui.components.DeveloperAiAttributionSection
 import com.example.ui.components.DohProviderDialog
 import com.example.ui.components.SettingsDivider
 import com.example.ui.components.SettingsNavRow
-import com.example.ui.components.SettingsRangeSliderRow
 import com.example.ui.components.SettingsSection
 import com.example.ui.components.SettingsSliderRow
 import com.example.ui.components.SettingsSwitchRow
@@ -110,8 +109,6 @@ fun SettingsScreen(
     val forceWebPageDarkMode by viewModel.forceWebPageDarkMode.collectAsState()
     val currentLanguage by viewModel.appLanguage.collectAsState()
 
-    val isSavePasswordsEnabled by viewModel.isSavePasswordsEnabled.collectAsState()
-    val isAutofillEnabled by viewModel.isAutofillEnabled.collectAsState()
     val savedPasswords by viewModel.savedPasswordsState.collectAsState()
     val vaultBiometricLockEnabled by viewModel.vaultBiometricLockEnabled.collectAsState()
     val blockClipboardHijack by viewModel.blockClipboardHijack.collectAsState()
@@ -440,11 +437,15 @@ fun SettingsScreen(
     }
 
     if (showDownloadThreadsDialog) {
-        val threadOptions = listOf("1", "4", "8", "16")
+        val threadOptions = listOf("1", "2", "4", "8")
+        val normalizedThreads = com.example.manager.DownloadHelper.resolveParallelConnections(downloadAcceleration).toString()
+        val singleLabel = stringResource(R.string.pref_download_accel_single)
         SingleChoiceSelectionDialog(
             title = stringResource(R.string.pref_download_accel_title),
-            options = threadOptions.map { it to "${it}x" },
-            selected = downloadAcceleration,
+            options = threadOptions.map { count ->
+                count to if (count == "1") singleLabel else "${count}x"
+            },
+            selected = normalizedThreads,
             onSelect = { threads ->
                 viewModel.setDownloadAcceleration(threads)
                 showDownloadThreadsDialog = false
@@ -639,7 +640,7 @@ fun SettingsScreen(
             SettingsDivider()
             SettingsNavRow(
                 title = stringResource(R.string.pref_download_accel_title),
-                value = "${downloadAcceleration}x",
+                value = "${com.example.manager.DownloadHelper.resolveParallelConnections(downloadAcceleration)}x",
                 icon = Icons.Outlined.Download,
                 onClick = { showDownloadThreadsDialog = true }
             )
@@ -1040,11 +1041,6 @@ fun SettingsScreen(
     fun renderAppearanceSection() {
         val haptic = LocalHapticFeedback.current
         val desktopZoomScale by viewModel.desktopZoomScale.collectAsState()
-        var adaptiveZoomBounds by remember(desktopZoomScale) {
-            val minBound = (desktopZoomScale - 25).coerceIn(50, 150).toFloat()
-            val maxBound = (desktopZoomScale + 25).coerceIn(100, 200).toFloat()
-            mutableStateOf(minBound..maxBound)
-        }
         SettingsSection(title = stringResource(R.string.settings_cat_appearance)) {
             // ── 2026 Expressive Accent Color Picker & Live Preview ───────────
             Column(
@@ -1268,20 +1264,6 @@ fun SettingsScreen(
                 steps = 9,
                 onValueChange = { viewModel.setDesktopZoomScale((it.toInt() / 5) * 5) }
             )
-            SettingsDivider()
-            SettingsRangeSliderRow(
-                title = stringResource(R.string.pref_adaptive_zoom_title),
-                valueLabel = "${adaptiveZoomBounds.start.toInt()}% - ${adaptiveZoomBounds.endInclusive.toInt()}%",
-                icon = Icons.Outlined.AspectRatio,
-                value = adaptiveZoomBounds,
-                valueRange = 50f..200f,
-                steps = 5,
-                onValueChange = { range ->
-                    adaptiveZoomBounds = range
-                    val midZoom = ((range.start + range.endInclusive) / 2f).toInt()
-                    viewModel.setDesktopZoomScale(((midZoom / 5) * 5).coerceIn(50, 200))
-                }
-            )
         }
     }
 
@@ -1329,22 +1311,6 @@ fun SettingsScreen(
             )
             SettingsDivider()
             SettingsSwitchRow(
-                title = stringResource(R.string.pref_save_passwords_title),
-                subtitle = stringResource(R.string.pref_save_passwords_summary),
-                icon = Icons.Outlined.Password,
-                checked = isSavePasswordsEnabled,
-                onCheckedChange = { viewModel.setSavePasswordsEnabled(it) }
-            )
-            SettingsDivider()
-            SettingsSwitchRow(
-                title = stringResource(R.string.pref_autofill_title),
-                subtitle = stringResource(R.string.pref_autofill_summary),
-                icon = Icons.Outlined.EditNote,
-                checked = isAutofillEnabled,
-                onCheckedChange = { viewModel.setAutofillEnabled(it) }
-            )
-            SettingsDivider()
-            SettingsSwitchRow(
                 title = stringResource(R.string.pref_clipboard_shield_title),
                 subtitle = stringResource(R.string.pref_clipboard_shield_summary),
                 icon = Icons.Outlined.ContentPasteOff,
@@ -1352,6 +1318,14 @@ fun SettingsScreen(
                 onCheckedChange = { viewModel.setBlockClipboardHijack(it) }
             )
             SettingsDivider()
+            val liveKeystoreStatus = when {
+                quantumPosture.isStrongBoxBacked -> stringResource(R.string.quantum_keystore_strongbox)
+                quantumPosture.isPersistentKeystore -> stringResource(R.string.quantum_keystore_tee)
+                else -> stringResource(R.string.quantum_keystore_volatile)
+            }
+            val dbEncryptionStatus = remember(quantumPosture) {
+                com.example.data.AppDatabase.getEncryptionStatus().name
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1373,7 +1347,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = stringResource(R.string.pref_keystore_status_summary),
+                        text = "$liveKeystoreStatus (${stringResource(R.string.settings_db_status_prefix, dbEncryptionStatus)})",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

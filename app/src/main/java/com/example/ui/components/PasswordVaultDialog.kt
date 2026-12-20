@@ -58,6 +58,8 @@ import kotlin.math.roundToInt
 @Composable
 fun PasswordVaultDialog(
     viewModel: BrowserViewModel,
+    activePageUrl: String = "",
+    onFillIntoActivePage: ((username: String, password: String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -114,19 +116,32 @@ fun PasswordVaultDialog(
         }
     }
 
-    val filteredPasswords = remember(passwords, searchQuery) {
+    val filteredPasswords = remember(passwords, searchQuery, activePageUrl) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) passwords
+        val matched = if (q.isEmpty()) passwords
         else passwords.filter {
             it.siteName.contains(q, ignoreCase = true) ||
                 it.origin.contains(q, ignoreCase = true) ||
                 it.username.contains(q, ignoreCase = true)
         }
+        if (activePageUrl.isBlank()) {
+            matched
+        } else {
+            matched.sortedByDescending { item ->
+                PasswordVaultManager.isOriginMatchForAutofill(item.origin, activePageUrl)
+            }
+        }
     }
 
     if (showEditorDialog) {
+        val suggestedOrigin = if (editingEntry == null && activePageUrl.isNotBlank()) {
+            PasswordVaultManager.normalizeCredentialOrigin(activePageUrl)
+        } else {
+            ""
+        }
         PasswordEditorDialog(
             initialEntry = editingEntry,
+            suggestedOrigin = suggestedOrigin,
             onSave = { origin, siteName, username, password, notes ->
                 viewModel.savePasswordCredential(
                     originInput = origin,
@@ -411,9 +426,36 @@ fun PasswordVaultDialog(
                         ) {
                             items(filteredPasswords, key = { it.id }) { item ->
                                 val revealed = revealedMap[item.id]
+                                val canFillCurrentPage = onFillIntoActivePage != null &&
+                                    activePageUrl.isNotBlank() &&
+                                    PasswordVaultManager.isOriginMatchForAutofill(item.origin, activePageUrl)
                                 PasswordVaultCard(
                                     item = item,
                                     revealed = revealed,
+                                    canFillCurrentPage = canFillCurrentPage,
+                                    onFillCurrentPage = if (canFillCurrentPage) {
+                                        {
+                                            if (revealed != null) {
+                                                onFillIntoActivePage?.invoke(item.username, revealed.password)
+                                                closeVault()
+                                            } else {
+                                                viewModel.decryptPasswordCredential(item) { res ->
+                                                    res.onSuccess { entry ->
+                                                        onFillIntoActivePage?.invoke(entry.username, entry.password)
+                                                        closeVault()
+                                                    }.onFailure {
+                                                        Toast.makeText(
+                                                            context,
+                                                            context.getString(R.string.vault_decrypt_failed_toast),
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onToggleReveal = {
                                         if (revealed != null) {
                                             revealedMap.remove(item.id)
@@ -507,6 +549,8 @@ fun PasswordVaultDialog(
 private fun PasswordVaultCard(
     item: PasswordItem,
     revealed: PasswordVaultManager.DecryptedPasswordEntry?,
+    canFillCurrentPage: Boolean = false,
+    onFillCurrentPage: (() -> Unit)? = null,
     onToggleReveal: () -> Unit,
     onCopyUsername: () -> Unit,
     onCopyPassword: () -> Unit,
@@ -651,6 +695,23 @@ private fun PasswordVaultCard(
                     )
                 }
             }
+            if (canFillCurrentPage && onFillCurrentPage != null) {
+                Button(
+                    onClick = onFillCurrentPage,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Key,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.vault_action_fill_page),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
         }
     }
 }
@@ -658,12 +719,23 @@ private fun PasswordVaultCard(
 @Composable
 private fun PasswordEditorDialog(
     initialEntry: PasswordVaultManager.DecryptedPasswordEntry?,
+    suggestedOrigin: String = "",
     onSave: (origin: String, siteName: String, username: String, password: String, notes: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var origin by remember(initialEntry) { mutableStateOf(initialEntry?.origin ?: "") }
-    var siteName by remember(initialEntry) { mutableStateOf(initialEntry?.siteName ?: "") }
+    var origin by remember(initialEntry, suggestedOrigin) {
+        mutableStateOf(initialEntry?.origin ?: suggestedOrigin)
+    }
+    var siteName by remember(initialEntry, suggestedOrigin) {
+        mutableStateOf(
+            initialEntry?.siteName ?: if (suggestedOrigin.isNotBlank()) {
+                PasswordVaultManager.deriveDisplaySiteName(suggestedOrigin)
+            } else {
+                ""
+            }
+        )
+    }
     var username by remember(initialEntry) { mutableStateOf(initialEntry?.username ?: "") }
     var password by remember(initialEntry) { mutableStateOf(initialEntry?.password ?: "") }
     var notes by remember(initialEntry) { mutableStateOf(initialEntry?.notes ?: "") }

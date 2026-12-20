@@ -47,7 +47,6 @@ class SettingsManager(private val context: Context) {
 
         private const val KEY_LAST_OPENED_URL = "last_opened_url"
         private const val KEY_INSPECT_TOOLS = "inspect_tools_enabled"
-        private const val KEY_REMOTE_DEBUGGING = "remote_debugging_enabled"
         private const val KEY_ALLOW_SCREEN_RECORDING = "allow_screen_recording"
         private const val KEY_AGGRESSIVE_AD_BLOCK = "aggressive_ad_block"
         private const val KEY_BACKGROUND_PLAYBACK = "background_playback_enabled"
@@ -158,10 +157,6 @@ class SettingsManager(private val context: Context) {
         get() = prefs.getBoolean(KEY_INSPECT_TOOLS, false)
         set(value) = prefs.edit().putBoolean(KEY_INSPECT_TOOLS, value).apply()
 
-    var isRemoteDebuggingEnabled: Boolean
-        get() = prefs.getBoolean(KEY_REMOTE_DEBUGGING, false)
-        set(value) = prefs.edit().putBoolean(KEY_REMOTE_DEBUGGING, value).apply()
-
     var lastOpenedUrl: String
         get() = prefs.getString(KEY_LAST_OPENED_URL, "") ?: ""
         set(value) = prefs.edit().putString(KEY_LAST_OPENED_URL, value).apply()
@@ -171,8 +166,13 @@ class SettingsManager(private val context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_STREAMING_BOOST, value).apply()
 
     var downloadAcceleration: String
-        get() = prefs.getString(KEY_DOWNLOAD_ACCEL, "Balanced") ?: "Balanced"
-        set(value) = prefs.edit().putString(KEY_DOWNLOAD_ACCEL, value).apply()
+        get() = DownloadHelper.resolveParallelConnections(
+            prefs.getString(KEY_DOWNLOAD_ACCEL, "4")
+        ).toString()
+        set(value) = prefs.edit().putString(
+            KEY_DOWNLOAD_ACCEL,
+            DownloadHelper.resolveParallelConnections(value).toString()
+        ).apply()
 
     var isDataSaverEnabled: Boolean
         get() = prefs.getBoolean(KEY_DATA_SAVER, false)

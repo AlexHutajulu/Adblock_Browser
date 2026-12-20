@@ -1923,8 +1923,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
     
     fun setDownloadAcceleration(mode: String) {
-        settings.downloadAcceleration = mode
-        _downloadAcceleration.value = mode
+        val normalized = com.example.manager.DownloadHelper.resolveParallelConnections(mode).toString()
+        settings.downloadAcceleration = normalized
+        _downloadAcceleration.value = normalized
     }
     
     fun setDataSaverEnabled(enabled: Boolean) {
@@ -2621,6 +2622,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun setExtensionsHubVisible(visible: Boolean) {
         _showExtensionsHub.value = visible
+    }
+
+    private val _showPasswordVaultDialog = MutableStateFlow(false)
+    val showPasswordVaultDialog = _showPasswordVaultDialog.asStateFlow()
+
+    fun setPasswordVaultDialogVisible(visible: Boolean) {
+        _showPasswordVaultDialog.value = visible
     }
 
     fun toggleExtensionEnabled(extensionId: String) {

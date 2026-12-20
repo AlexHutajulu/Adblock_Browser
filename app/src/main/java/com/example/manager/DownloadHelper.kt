@@ -103,44 +103,57 @@ object DownloadHelper {
             "local"
         }
 
-        if (downloadAcceleration == "Fast") {
-            if (appDownloadManager != null) {
-                val fastMsg = context.getString(R.string.download_fast_accelerated)
-                android.widget.Toast.makeText(context, fastMsg, android.widget.Toast.LENGTH_SHORT).show()
-                appDownloadManager.startDownload(
-                    url = url,
-                    userAgent = userAgent,
-                    fileName = filename,
-                    mimeType = finalMimeType,
-                    domain = domain,
-                    isIncognito = isIncognito
-                )
+        val parallelConnections = resolveParallelConnections(downloadAcceleration)
+        if (appDownloadManager != null) {
+            val statusMsg = if (parallelConnections > 1) {
+                context.getString(R.string.download_parallel_started, parallelConnections)
             } else {
-                val appCtx = context.applicationContext ?: context
-                helperScope.launch {
-                    val supportsRange = checkAcceptRanges(url, userAgent)
-                    if (supportsRange) {
-                        val fastMsg = appCtx.getString(R.string.download_fast_accelerated)
-                        android.widget.Toast.makeText(appCtx, fastMsg, android.widget.Toast.LENGTH_SHORT).show()
-                    } else {
-                        val fallbackMsg = appCtx.getString(R.string.download_range_fallback_normal)
-                        android.widget.Toast.makeText(appCtx, fallbackMsg, android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                    enqueueStandardDownload(appCtx, url, userAgent, filename, finalMimeType, isIncognito)
+                context.getString(R.string.downloading_file)
+            }
+            android.widget.Toast.makeText(context, statusMsg, android.widget.Toast.LENGTH_SHORT).show()
+            appDownloadManager.startDownload(
+                url = url,
+                userAgent = userAgent,
+                fileName = filename,
+                mimeType = finalMimeType,
+                domain = domain,
+                isIncognito = isIncognito,
+                parallelConnections = parallelConnections
+            )
+        } else if (parallelConnections > 1) {
+            val appCtx = context.applicationContext ?: context
+            helperScope.launch {
+                val supportsRange = checkAcceptRanges(url, userAgent)
+                val msg = if (supportsRange) {
+                    appCtx.getString(R.string.download_parallel_started, parallelConnections)
+                } else {
+                    appCtx.getString(R.string.download_range_fallback_normal)
                 }
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                enqueueStandardDownload(appCtx, url, userAgent, filename, finalMimeType, isIncognito)
             }
         } else {
-            if (appDownloadManager != null) {
-                appDownloadManager.startDownload(
-                    url = url,
-                    userAgent = userAgent,
-                    fileName = filename,
-                    mimeType = finalMimeType,
-                    domain = domain,
-                    isIncognito = isIncognito
-                )
-            } else {
-                enqueueStandardDownload(context, url, userAgent, filename, finalMimeType, isIncognito)
+            enqueueStandardDownload(context, url, userAgent, filename, finalMimeType, isIncognito)
+        }
+    }
+
+    /**
+     * Maps stored download acceleration preferences (including legacy values) to an honest
+     * bounded parallel connection count (1..8).
+     */
+    fun resolveParallelConnections(setting: String?): Int {
+        val normalized = setting?.trim()?.lowercase().orEmpty()
+        return when (normalized) {
+            "1", "1x", "normal", "off" -> 1
+            "2", "2x" -> 2
+            "4", "4x", "balanced", "fast" -> 4
+            "8", "8x", "16", "16x" -> 8
+            else -> {
+                val parsed = normalized.removeSuffix("x").toIntOrNull()
+                parsed?.coerceIn(1, AppDownloadManager.MAX_PARALLEL_CONNECTIONS)
+                    ?: AppDownloadManager.DEFAULT_PARALLEL_CONNECTIONS
             }
         }
     }

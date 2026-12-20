@@ -394,7 +394,7 @@ fun CustomWebView(
                         allowFileAccess = false
                         allowContentAccess = false
                         @Suppress("DEPRECATION")
-                        saveFormData = viewModel.isAutofillEnabled.value
+                        saveFormData = false
                         
                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         
@@ -447,7 +447,13 @@ fun CustomWebView(
                                 viewModel.incrementTrackerCookiesBlocked()
                             }
                             if (tab.isPrivate || viewModel.privacyShieldMode.value == com.example.manager.PrivacyShieldMode.STRICT) {
-                                viewModel.incrementThirdPartyCookiesBlocked()
+                                val blockedHost = safeHost(blockedUrl)
+                                val pageHost = safeHost(currentPageUrlRef.get())
+                                if (blockedHost.isNotEmpty() &&
+                                    (pageHost.isEmpty() || com.example.manager.AbpRuleEngine.isThirdParty(blockedHost, pageHost))
+                                ) {
+                                    viewModel.incrementThirdPartyCookiesBlocked()
+                                }
                             }
                             if (!tab.isPrivate) {
                                 com.yourbrowser.adblock.AlexShieldV5LogStore.add(
@@ -1363,7 +1369,7 @@ fun CustomWebView(
                                 if (viewModel.httpsOnlyMode.value && !isTrustedHost && url.startsWith("http://", ignoreCase = true)) {
                                     val upgraded = com.example.manager.SecurityGuardEngine.upgradeUrlIfHttpsOnly(url, true)
                                     if (upgraded != url) {
-                                        view?.loadUrl(upgraded, mapOf("DNT" to "1"))
+                                        view?.loadUrl(upgraded, buildNavigationHeaders(viewModel.dataSaverEnabled.value))
                                         return true
                                     }
                                 }
@@ -2046,7 +2052,7 @@ fun CustomWebView(
                 tab.url,
                 viewModel.httpsOnlyMode.value
             )
-            val headers = mapOf("DNT" to "1")
+            val headers = buildNavigationHeaders(viewModel.dataSaverEnabled.value)
             webView.loadUrl(safeLoadUrl, headers)
         }
     }
@@ -2065,7 +2071,7 @@ fun CustomWebView(
                         action.url,
                         viewModel.httpsOnlyMode.value
                     )
-                    val headers = mapOf("DNT" to "1")
+                    val headers = buildNavigationHeaders(viewModel.dataSaverEnabled.value)
                     webView.loadUrl(safeLoadUrl, headers)
                 }
             }
@@ -2089,7 +2095,7 @@ fun CustomWebView(
                             tab.url,
                             viewModel.httpsOnlyMode.value
                         )
-                        webView.loadUrl(safeLoadUrl, mapOf("DNT" to "1"))
+                        webView.loadUrl(safeLoadUrl, buildNavigationHeaders(viewModel.dataSaverEnabled.value))
                     } else {
                         viewModel.updateTabLoading(tab.id, false)
                     }
@@ -2102,6 +2108,14 @@ fun CustomWebView(
             }
         }
         viewModel.consumeNavigationAction(tab.id, action.actionId)
+    }
+}
+
+internal fun buildNavigationHeaders(dataSaverEnabled: Boolean): Map<String, String> {
+    return if (dataSaverEnabled) {
+        mapOf("DNT" to "1", "Save-Data" to "on")
+    } else {
+        mapOf("DNT" to "1")
     }
 }
 

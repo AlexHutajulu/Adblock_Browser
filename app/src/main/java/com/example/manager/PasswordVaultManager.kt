@@ -411,4 +411,88 @@ object PasswordVaultManager {
         pendingClipboardClear = clearTask
         mainHandler.postDelayed(clearTask, autoClearDelayMs)
     }
+
+    /**
+     * Strictly verifies whether a stored credential origin matches the active browser page URL
+     * before allowing user-initiated credential fill. Prevents cross-origin or HTTPS->HTTP
+     * credential leakage.
+     */
+    fun isOriginMatchForAutofill(credentialOrigin: String, pageUrl: String): Boolean {
+        val normCred = PermissionManager.normalizePermissionOrigin(credentialOrigin)
+            ?: normalizeCredentialOrigin(credentialOrigin)
+        val normPage = PermissionManager.normalizePermissionOrigin(pageUrl) ?: return false
+        if (normCred.isBlank() || normPage.isBlank()) return false
+        return normCred.equals(normPage, ignoreCase = true)
+    }
+
+    /**
+     * Builds a self-contained, injection-safe JavaScript snippet that fills visible login fields
+     * on the active document using native HTMLInputElement value setters so framework-controlled
+     * forms (React/Vue/Angular/Next.js) receive proper input and change events.
+     */
+    fun buildSafeCredentialFillScript(username: String, password: String): String {
+        val quotedUser = org.json.JSONObject.quote(username)
+        val quotedPass = org.json.JSONObject.quote(password)
+        return """
+            (function() {
+                try {
+                    var u = $quotedUser;
+                    var p = $quotedPass;
+                    function isVisible(el) {
+                        if (!el || el.disabled || el.readOnly) return false;
+                        var style = window.getComputedStyle(el);
+                        if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+                        var rect = el.getBoundingClientRect();
+                        return rect.width > 0 && rect.height > 0;
+                    }
+                    function setNativeValue(el, value) {
+                        var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
+                        var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+                        if (desc && typeof desc.set === 'function') {
+                            desc.set.call(el, value);
+                        } else {
+                            el.value = value;
+                        }
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                    var inputs = Array.prototype.slice.call(document.querySelectorAll('input'));
+                    var passInput = null;
+                    for (var i = 0; i < inputs.length; i++) {
+                        var t = (inputs[i].type || '').toLowerCase();
+                        if (t === 'password' && isVisible(inputs[i])) {
+                            passInput = inputs[i];
+                            break;
+                        }
+                    }
+                    var userInput = null;
+                    var searchPool = (passInput && passInput.form)
+                        ? Array.prototype.slice.call(passInput.form.querySelectorAll('input'))
+                        : inputs;
+                    var limitIdx = passInput ? searchPool.indexOf(passInput) : searchPool.length;
+                    if (limitIdx < 0) limitIdx = searchPool.length;
+                    for (var j = limitIdx - 1; j >= 0; j--) {
+                        var cand = searchPool[j];
+                        var ct = (cand.type || 'text').toLowerCase();
+                        if ((ct === 'text' || ct === 'email' || ct === 'tel' || ct === '') && isVisible(cand)) {
+                            userInput = cand;
+                            break;
+                        }
+                    }
+                    var filled = 0;
+                    if (userInput && u) {
+                        setNativeValue(userInput, u);
+                        filled++;
+                    }
+                    if (passInput && p) {
+                        setNativeValue(passInput, p);
+                        filled++;
+                    }
+                    return filled > 0 ? 'filled:' + filled : 'no_form';
+                } catch (e) {
+                    return 'error';
+                }
+            })();
+        """.trimIndent()
+    }
 }

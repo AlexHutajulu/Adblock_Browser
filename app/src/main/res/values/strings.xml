@@ -113,7 +113,7 @@
     <string name="pref_tracker_title">Blokir Pelacak</string>
     <string name="pref_tracker_summary">Cegah skrip analitik dan pelacak lintas situs</string>
     <string name="pref_popups_title">Buka Pop-up di Tab Baru</string>
-    <string name="pref_popups_summary">Default aktif • Langsung blokir otomatis pop-up tab baru dari situs apapun</string>
+    <string name="pref_popups_summary">Buka tautan pop-up sah di tab baru; jika nonaktif, buka di tab ini. Pop-up iklan tetap diblokir</string>
     <string name="pref_redirects_title">Blokir Pengalihan Mencurigakan</string>
     <string name="pref_redirects_summary">Cegah situs mengalihkan otomatis ke tautan iklan pihak ketiga</string>
     <string name="pref_privacy_shield_title">Mode Perisai Privasi</string>
@@ -132,11 +132,12 @@
     <string name="settings_about_description">Browser web modern yang cepat, ringan, dan 100% responsif (Mobile &amp; Desktop) dengan perlindungan AdShield mandiri bebas lisensi pihak ketiga, pemblokir otomatis pop-up situs apapun, pemutaran latar belakang multi-tab, dukungan Dolby Atmos &amp; Dolby Vision, serta kolaborasi bersama Antigravity, Gemini, Claude, ChatGPT &amp; Meta Muse.</string>
 
     <!-- Connectivity & Performance Module -->
-    <string name="pref_streaming_boost_title">Akselerasi Streaming Video</string>
-    <string name="pref_streaming_boost_summary">Optimalkan buffer video untuk pemutaran lebih mulus</string>
+    <string name="pref_streaming_boost_title">Perlindungan Streaming Video</string>
+    <string name="pref_streaming_boost_summary">Kecualikan segmen media (HLS/DASH) dari filter agresif agar pemutaran tidak terhenti</string>
     <string name="pref_download_accel_title">Akselerasi Unduhan Paralel</string>
+    <string name="pref_download_accel_single">1x (Normal)</string>
     <string name="pref_data_saver_title">Mode Hemat Data</string>
-    <string name="pref_data_saver_summary">Kurangi pemakaian kuota dengan membatasi muatan halaman berat</string>
+    <string name="pref_data_saver_summary">Utamakan cache lokal dan kirim header standar Save-Data: on ke situs web</string>
 
     <!-- Storage & Data Cleaners Module -->
     <string name="pref_clear_history">Hapus Riwayat Penjelajahan</string>
@@ -199,7 +200,8 @@
     <!-- Downloads UI & Notifications -->
     <string name="download_blocked_unsafe">Unduhan diblokir: URL tidak aman</string>
     <string name="download_warning_dangerous_file">⚠ Peringatan: File ini mungkin berbahaya!</string>
-    <string name="download_fast_accelerated">Menggunakan Fast Download (4 Koneksi)</string>
+    <string name="download_fast_accelerated">Menggunakan Unduhan Paralel (4 Koneksi)</string>
+    <string name="download_parallel_started">Menggunakan Unduhan Paralel (%1$d Koneksi)</string>
     <string name="download_range_fallback_normal">Server tidak mendukung Range. Fallback ke Normal Mode.</string>
     <string name="downloading_file">Mengunduh file...</string>
     <string name="download_failed_prefix">Unduhan gagal: %1$s</string>
@@ -309,6 +311,9 @@
     <string name="vault_action_save">Simpan Terenkripsi</string>
     <string name="vault_action_copy_user">Salin User</string>
     <string name="vault_action_copy_pass">Salin Sandi</string>
+    <string name="vault_action_fill_page">Isi di Halaman Ini</string>
+    <string name="vault_fill_success_toast">Kredensial berhasil diisikan ke formulir halaman ini</string>
+    <string name="vault_fill_no_form_toast">Formulir login yang terlihat tidak ditemukan di halaman ini</string>
     <string name="vault_action_reveal">Tampilkan</string>
     <string name="vault_action_hide">Sembunyikan</string>
     <string name="vault_action_delete">Hapus</string>

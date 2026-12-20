@@ -132,6 +132,7 @@ fun BrowserScreen(
     val shortcutBarPosition by viewModel.shortcutBarPosition.collectAsState()
     val showCustomJsStudio by viewModel.showCustomJsStudio.collectAsState()
     val showExtensionsHub by viewModel.showExtensionsHub.collectAsState()
+    val showPasswordVaultDialog by viewModel.showPasswordVaultDialog.collectAsState()
     val tabSecurityThreats by viewModel.tabSecurityThreats.collectAsState()
     val activeTabThreat = tabSecurityThreats[activeTab.id]
 
@@ -178,6 +179,8 @@ fun BrowserScreen(
             viewModel.setElementZapperActive(false)
         } else if (showExtensionsHub) {
             viewModel.setExtensionsHubVisible(false)
+        } else if (showPasswordVaultDialog) {
+            viewModel.setPasswordVaultDialogVisible(false)
         } else if (showCustomJsStudio) {
             viewModel.setCustomJsStudioVisible(false)
         } else if (showFindInPage) {
@@ -1015,6 +1018,39 @@ fun BrowserScreen(
                 activeWebView = webViewPool[activeTab.id],
                 activeUrl = activeTab.url,
                 onDismiss = { viewModel.setExtensionsHubVisible(false) }
+            )
+        }
+
+        if (showPasswordVaultDialog) {
+            com.example.ui.components.PasswordVaultDialog(
+                viewModel = viewModel,
+                activePageUrl = activeTab.url,
+                onFillIntoActivePage = { username, password ->
+                    val targetWv = webViewPool[activeTab.id]
+                    val currentUrl = targetWv?.url ?: activeTab.url
+                    if (targetWv == null || currentUrl.isBlank()) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.vault_fill_no_form_toast),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        val script = com.example.manager.PasswordVaultManager.buildSafeCredentialFillScript(
+                            username = username,
+                            password = password
+                        )
+                        targetWv.evaluateJavascript(script) { result ->
+                            val filled = result?.contains("filled:", ignoreCase = true) == true
+                            val msg = if (filled) {
+                                context.getString(R.string.vault_fill_success_toast)
+                            } else {
+                                context.getString(R.string.vault_fill_no_form_toast)
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onDismiss = { viewModel.setPasswordVaultDialogVisible(false) }
             )
         }
     }
@@ -2173,6 +2209,15 @@ fun TabletOrMobileToolbar(
                             onClick = {
                                 showOverflowMenu = false
                                 viewModel.setExtensionsHubVisible(true)
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.vault_open_title)) },
+                            leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                viewModel.setPasswordVaultDialogVisible(true)
                             }
                         )
 
@@ -5304,6 +5349,14 @@ fun DesktopToolbar(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.vault_open_title)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Key, null) },
+                                    onClick = {
+                                        showDesktopOverflowMenu = false
+                                        viewModel.setPasswordVaultDialogVisible(true)
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.menu_custom_js_studio)) },
                                     leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
                                     onClick = {
@@ -6184,7 +6237,7 @@ fun WebGuardShieldDialog(
                                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
                                 )
                                 Text(
-                                    text = "Default aktif • Langsung blokir otomatis pop-up situs apapun",
+                                    text = stringResource(R.string.pref_popups_summary),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -6648,11 +6701,6 @@ fun SecurityDashboardDialog(
                         val blockClipboard by viewModel.blockClipboardHijack.collectAsState()
                         val blockPopups by viewModel.blockHiddenPopups.collectAsState()
                         val desktopZoomScale by viewModel.desktopZoomScale.collectAsState()
-                        var shieldSensitivityRange by remember(desktopZoomScale) {
-                            val low = (desktopZoomScale - 20).coerceIn(50, 150).toFloat()
-                            val high = (desktopZoomScale + 20).coerceIn(100, 200).toFloat()
-                            mutableStateOf(low..high)
-                        }
 
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -6712,24 +6760,22 @@ fun SecurityDashboardDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Rentang Skala & Sensitivitas Halaman",
+                                        text = stringResource(R.string.pref_desktop_zoom_title),
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                                     )
                                     Text(
-                                        text = "${shieldSensitivityRange.start.toInt()}% - ${shieldSensitivityRange.endInclusive.toInt()}%",
+                                        text = "${desktopZoomScale}%",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                RangeSlider(
-                                    value = shieldSensitivityRange,
-                                    onValueChange = { range ->
-                                        shieldSensitivityRange = range
-                                        val avg = ((range.start + range.endInclusive) / 2f).toInt()
-                                        viewModel.setDesktopZoomScale(((avg / 5) * 5).coerceIn(50, 200))
+                                Slider(
+                                    value = desktopZoomScale.toFloat(),
+                                    onValueChange = { scale ->
+                                        viewModel.setDesktopZoomScale(((scale.toInt() / 5) * 5).coerceIn(50, 200))
                                     },
                                     valueRange = 50f..200f,
-                                    steps = 5,
+                                    steps = 29,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }

@@ -36,6 +36,7 @@ data class ActiveDownload(
     val fileUri: String,
     val isIncognito: Boolean,
     val userAgent: String = "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
+    val parallelConnections: Int = 4,
     val job: Job? = null
 )
 
@@ -216,9 +217,11 @@ class AppDownloadManager(
         fileName: String,
         mimeType: String,
         domain: String,
-        isIncognito: Boolean
+        isIncognito: Boolean,
+        parallelConnections: Int = DEFAULT_PARALLEL_CONNECTIONS
     ): Boolean {
         if (!isSafeDownloadUrl(url, resolveDns = false)) return false
+        val clampedConnections = parallelConnections.coerceIn(1, MAX_PARALLEL_CONNECTIONS)
         val id = UUID.randomUUID().toString()
         val downloadsDir = resolveWritableDownloadsDir()
         val sanitizedName = sanitizeFileName(fileName)
@@ -253,6 +256,7 @@ class AppDownloadManager(
             fileUri = finalFile.absolutePath,
             isIncognito = isIncognito,
             userAgent = userAgent,
+            parallelConnections = clampedConnections,
             job = null
         )
         
@@ -260,7 +264,14 @@ class AppDownloadManager(
         saveToDb(newDownload)
 
         val job = scope.launch(Dispatchers.IO) {
-            executeDownload(id, url, userAgent, finalFile, isResume = false)
+            executeDownload(
+                id = id,
+                url = url,
+                userAgent = userAgent,
+                destFile = finalFile,
+                isResume = false,
+                parallelConnections = clampedConnections
+            )
         }
         
         _activeDownloads.update { it.mapValues { entry -> 
@@ -274,7 +285,8 @@ class AppDownloadManager(
         url: String,
         userAgent: String,
         destFile: File,
-        isResume: Boolean = false
+        isResume: Boolean = false,
+        parallelConnections: Int = DEFAULT_PARALLEL_CONNECTIONS
     ) {
         val currentDownload = _activeDownloads.value[id] ?: return
         val isIncognito = currentDownload.isIncognito
@@ -385,8 +397,8 @@ class AppDownloadManager(
                 throw Exception("Insufficient storage space. Need ${formatSize(totalSize)} but only ${formatSize(usableSpace)} is available.")
             }
 
-            val segmentCount = 4
-            if (supportsRange && totalSize > 1024 * 1024) {
+            val segmentCount = parallelConnections.coerceIn(1, MAX_PARALLEL_CONNECTIONS)
+            if (segmentCount > 1 && supportsRange && totalSize > 1024 * 1024) {
                 val segmentSize = totalSize / segmentCount
                 
                 _activeDownloads.update { 
@@ -587,7 +599,7 @@ class AppDownloadManager(
                     updateNotification(download)
                 } else if (state == "CANCELLED") {
                     destFile.delete()
-                    (0..3).forEach { i -> File(destFile.absolutePath + ".part$i").delete() }
+                    (0 until MAX_PARALLEL_CONNECTIONS).forEach { i -> File(destFile.absolutePath + ".part$i").delete() }
                     saveToDb(download)
                     notificationManager.cancel(id.hashCode())
                 }
@@ -619,7 +631,7 @@ class AppDownloadManager(
         val currentLength = if (partFile.exists()) partFile.length() else 0L
         val actualStartBytes = startBytes + currentLength
 
-        if (actualStartBytes >= endBytes) {
+        if (actualStartBytes > endBytes) {
             return // Segment already complete
         }
 
@@ -696,7 +708,8 @@ class AppDownloadManager(
                     url = download.url,
                     userAgent = download.userAgent,
                     destFile = File(download.fileUri),
-                    isResume = true
+                    isResume = true,
+                    parallelConnections = download.parallelConnections
                 )
             }
             _activeDownloads.update { it + (id to download.copy(job = job, status = "QUEUED")) }
@@ -804,6 +817,8 @@ class AppDownloadManager(
     fun sanitizeFileName(name: String): String = Companion.sanitizeFileName(name)
 
     companion object {
+        const val DEFAULT_PARALLEL_CONNECTIONS = 4
+        const val MAX_PARALLEL_CONNECTIONS = 8
         // Cap data: URI length at 10 MB to prevent OOM spikes during base64 decoding.
         internal const val MAX_DATA_URI_LENGTH = 10 * 1024 * 1024
         private val BIDI_OVERRIDE_REGEX = Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]")
