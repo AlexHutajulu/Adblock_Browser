@@ -32,6 +32,11 @@ class SettingsManager(private val context: Context) {
         private const val KEY_AD_BLOCK = "ad_block_enabled"
         private const val KEY_TRACKER_BLOCK = "tracker_block_enabled"
         private const val KEY_ADGUARD_DNS = "adguard_dns_layer_enabled"
+        private const val KEY_DOH_PROVIDER = "doh_provider_v1"
+        private const val KEY_CUSTOM_DOH_URL = "custom_doh_url_v1"
+        private const val KEY_CUSTOM_ABP_RULES = "custom_abp_filter_rules_v1"
+        private const val ZAPPER_KEY_PREFIX = "zapper_rules_"
+        const val MAX_CUSTOM_ABP_RULES = 500
         private const val KEY_THEME = "app_theme"
         private const val KEY_ACCENT_PRESET = "app_accent_preset_v1"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled_v1"
@@ -53,6 +58,7 @@ class SettingsManager(private val context: Context) {
         private const val KEY_CLEAR_COOKIES_ON_EXIT = "clear_cookies_on_exit"
         private const val KEY_STRICT_QUANTUM_TLS = "strict_quantum_tls_enabled"
         private const val KEY_PQ_SCRIPT_SIGNING = "pq_script_signing_enforced"
+        private const val KEY_VAULT_BIOMETRIC_LOCK = "vault_biometric_lock_enabled"
         
         private const val KEY_TRACKER_COOKIES_BLOCKED = "tracker_cookies_blocked"
         private const val KEY_FINGERPRINTING_BLOCKED = "fingerprinting_blocked"
@@ -135,6 +141,10 @@ class SettingsManager(private val context: Context) {
         get() = prefs.getBoolean(KEY_PQ_SCRIPT_SIGNING, true)
         set(value) = prefs.edit().putBoolean(KEY_PQ_SCRIPT_SIGNING, value).apply()
 
+    var vaultBiometricLockEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VAULT_BIOMETRIC_LOCK, true)
+        set(value) = prefs.edit().putBoolean(KEY_VAULT_BIOMETRIC_LOCK, value).apply()
+
     var isBackgroundPlaybackEnabled: Boolean
         get() = prefs.getBoolean(KEY_BACKGROUND_PLAYBACK, true)
         set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_PLAYBACK, value).apply()
@@ -213,6 +223,36 @@ class SettingsManager(private val context: Context) {
             prefs.edit().putBoolean(KEY_ADGUARD_DNS, value).apply()
             com.yourbrowser.adblock.AdGuardDnsFilter.setEnabled(value)
         }
+
+    var dohProvider: com.yourbrowser.adblock.DohProvider
+        get() {
+            val raw = prefs.getString(
+                KEY_DOH_PROVIDER,
+                com.yourbrowser.adblock.DohProvider.ADGUARD_DEFAULT.name
+            ) ?: com.yourbrowser.adblock.DohProvider.ADGUARD_DEFAULT.name
+            return try {
+                com.yourbrowser.adblock.DohProvider.valueOf(raw)
+            } catch (_: Exception) {
+                com.yourbrowser.adblock.DohProvider.ADGUARD_DEFAULT
+            }
+        }
+        set(value) {
+            prefs.edit().putString(KEY_DOH_PROVIDER, value.name).apply()
+            com.yourbrowser.adblock.AdGuardDnsFilter.configureProvider(value, customDohUrl)
+        }
+
+    var customDohUrl: String
+        get() = prefs.getString(KEY_CUSTOM_DOH_URL, "") ?: ""
+        set(value) {
+            val trimmed = value.trim()
+            prefs.edit().putString(KEY_CUSTOM_DOH_URL, trimmed).apply()
+            if (dohProvider == com.yourbrowser.adblock.DohProvider.CUSTOM) {
+                com.yourbrowser.adblock.AdGuardDnsFilter.configureProvider(
+                    com.yourbrowser.adblock.DohProvider.CUSTOM,
+                    trimmed
+                )
+            }
+        }
         
     var openPopupsInNewTab: Boolean
         get() = prefs.getBoolean("open_popups_new_tab_v3", true)
@@ -268,11 +308,77 @@ class SettingsManager(private val context: Context) {
         if (normalized.isBlank()) return
         val editor = prefs.edit()
         if (selectors.isEmpty()) {
-            editor.remove("zapper_rules_$normalized")
+            editor.remove("$ZAPPER_KEY_PREFIX$normalized")
         } else {
             val arr = org.json.JSONArray()
             selectors.filter { it.isNotBlank() }.forEach { arr.put(it.trim()) }
-            editor.putString("zapper_rules_$normalized", arr.toString())
+            editor.putString("$ZAPPER_KEY_PREFIX$normalized", arr.toString())
+        }
+        editor.apply()
+    }
+
+    fun getAllCustomZapperRules(): Map<String, List<String>> {
+        val result = java.util.TreeMap<String, List<String>>()
+        val allKeys = try {
+            prefs.all.keys.toList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        for (key in allKeys) {
+            if (!key.startsWith(ZAPPER_KEY_PREFIX)) continue
+            val domain = key.removePrefix(ZAPPER_KEY_PREFIX).lowercase().trim().removePrefix("www.")
+            if (domain.isBlank()) continue
+            val rules = getCustomZapperRules(domain)
+            if (rules.isNotEmpty()) {
+                result[domain] = rules
+            }
+        }
+        return result
+    }
+
+    fun clearAllCustomZapperRules() {
+        val allKeys = try {
+            prefs.all.keys.filter { it.startsWith(ZAPPER_KEY_PREFIX) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (allKeys.isEmpty()) return
+        val editor = prefs.edit()
+        allKeys.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
+    fun getCustomAbpRules(): List<String> {
+        val raw = prefs.getString(KEY_CUSTOM_ABP_RULES, null) ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            val list = ArrayList<String>(minOf(arr.length(), MAX_CUSTOM_ABP_RULES))
+            for (i in 0 until minOf(arr.length(), MAX_CUSTOM_ABP_RULES)) {
+                val item = arr.optString(i).trim()
+                if (item.isNotBlank()) list.add(item)
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCustomAbpRules(rules: List<String>) {
+        val cleaned = LinkedHashSet<String>()
+        for (rule in rules) {
+            val trimmed = rule.trim()
+            if (trimmed.isNotBlank() && cleaned.size < MAX_CUSTOM_ABP_RULES) {
+                cleaned.add(trimmed)
+            }
+        }
+        val editor = prefs.edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(KEY_CUSTOM_ABP_RULES)
+        } else {
+            val arr = org.json.JSONArray()
+            cleaned.forEach { arr.put(it) }
+            editor.putString(KEY_CUSTOM_ABP_RULES, arr.toString())
         }
         editor.apply()
     }
@@ -368,6 +474,10 @@ class SettingsManager(private val context: Context) {
                 put("url", tab.url)
                 put("title", tab.title)
                 put("isPrivate", false)
+                put("isPinned", tab.isPinned)
+                if (!tab.groupName.isNullOrBlank()) {
+                    put("groupName", tab.groupName)
+                }
             }
             jsonArray.put(obj)
         }
@@ -392,12 +502,16 @@ class SettingsManager(private val context: Context) {
                     val id = obj.optString("id").takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
                     val url = obj.optString("url", "")
                     val title = obj.optString("title", "New Tab")
+                    val isPinned = obj.optBoolean("isPinned", false)
+                    val groupName = obj.optString("groupName", "").trim().takeIf { it.isNotEmpty() }?.take(24)
                     result.add(
                         com.example.ui.viewmodel.BrowserTab(
                             id = id,
                             url = url,
                             title = title,
-                            isPrivate = false
+                            isPrivate = false,
+                            isPinned = isPinned,
+                            groupName = groupName
                         )
                     )
                 }

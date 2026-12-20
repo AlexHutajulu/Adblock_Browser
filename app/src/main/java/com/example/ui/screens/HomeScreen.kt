@@ -1272,7 +1272,7 @@ private fun BookmarksBentoPanel(
                     onClick = onViewAll,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text("Semua", style = MaterialTheme.typography.labelMedium)
+                    Text(stringResource(R.string.tab_filter_all), style = MaterialTheme.typography.labelMedium)
                 }
             }
             Spacer(modifier = Modifier.height(4.dp))
@@ -1372,7 +1372,7 @@ private fun HistoryBentoPanel(
                     onClick = onViewAll,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text("Semua", style = MaterialTheme.typography.labelMedium)
+                    Text(stringResource(R.string.tab_filter_all), style = MaterialTheme.typography.labelMedium)
                 }
             }
             Spacer(modifier = Modifier.height(4.dp))
@@ -1491,7 +1491,7 @@ private fun ModernIncognitoNewTabPage(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Tab Reguler", color = ChromeIncognitoAccent, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.home_regular_tab), color = ChromeIncognitoAccent, fontWeight = FontWeight.Bold)
                 }
             }
 

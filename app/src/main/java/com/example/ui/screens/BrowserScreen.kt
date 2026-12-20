@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -448,8 +449,8 @@ fun BrowserScreen(
     intentToOpen?.let { url ->
         AlertDialog(
             onDismissRequest = { viewModel.clearIntentToOpen() },
-            title = { Text("Buka di aplikasi eksternal?", fontWeight = FontWeight.SemiBold) },
-            text = { Text("Situs ini ingin membuka aplikasi di luar AdBlock Browser:\n${url.take(180)}") },
+            title = { Text(stringResource(R.string.dialog_external_app_title), fontWeight = FontWeight.SemiBold) },
+            text = { Text(stringResource(R.string.dialog_external_app_body, url.take(180))) },
             confirmButton = {
                 Button(onClick = {
                     val safeIntent = com.example.manager.SecurityGuardEngine.buildSafeExternalIntent(context, url)
@@ -923,6 +924,19 @@ fun BrowserScreen(
         val showDownloadsDialog by viewModel.showDownloadsDialog.collectAsState()
         if (showDownloadsDialog) {
             DownloadsDialog(viewModel)
+        }
+
+        val showReadingListDialog by viewModel.showReadingListDialog.collectAsState()
+        val readingListItems by viewModel.readingListItems.collectAsState()
+        if (showReadingListDialog) {
+            ReadingListDialog(
+                items = readingListItems,
+                onToggleRead = { viewModel.toggleReadingListRead(it) },
+                onDeleteItem = { viewModel.deleteReadingListItem(it) },
+                onClearAll = { viewModel.clearReadingList() },
+                onOpenUrl = { viewModel.openReadingListItemInNewTab(it) },
+                onDismiss = { viewModel.setReadingListVisible(false) }
+            )
         }
 
         if (showShieldDialog) {
@@ -1567,6 +1581,7 @@ fun TabletOrMobileToolbar(
     var showClearBrowsingDataConfirm by remember { mutableStateOf(false) }
     val currentDisplayMode by viewModel.displayMode.collectAsState()
     val adBlockEnabledState by viewModel.adBlockEnabled.collectAsState()
+    val selectedSearchEngine by viewModel.selectedSearchEngine.collectAsState()
 
     val isDark = isAppInDarkTheme()
 
@@ -2064,6 +2079,14 @@ fun TabletOrMobileToolbar(
                                 onToggleBookmarksSidebar()
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.menu_reading_list)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                viewModel.setReadingListVisible(true)
+                            }
+                        )
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
@@ -2089,6 +2112,44 @@ fun TabletOrMobileToolbar(
                                 onClick = {
                                     showOverflowMenu = false
                                     onOpenFindInPage()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_save_reading_list)) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.saveCurrentPageToReadingList(
+                                        webView = viewModel.webViewPool[activeTab.id],
+                                        tab = activeTab
+                                    ) { saved, blockedIncognito ->
+                                        val msgRes = when {
+                                            blockedIncognito -> R.string.reading_list_incognito_blocked
+                                            saved -> R.string.reading_list_saved_toast
+                                            else -> R.string.reading_list_save_failed_toast
+                                        }
+                                        Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_save_pdf_print)) },
+                                leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val wv = viewModel.webViewPool[activeTab.id]
+                                    val launched = wv != null && com.example.manager.PageExportManager.printWebView(
+                                        context = context,
+                                        webView = wv,
+                                        rawTitle = activeTab.title
+                                    )
+                                    if (!launched) {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.print_pdf_unavailable_toast),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 }
                             )
                         }
@@ -2154,7 +2215,7 @@ fun TabletOrMobileToolbar(
                         DropdownMenuItem(
                             text = {
                                 Column {
-                                    Text("Dolby Atmos & Dolby Vision")
+                                    Text(stringResource(R.string.menu_dolby_atmos_vision))
                                     Text(
                                         text = when {
                                             dolbyAtmosMenu && dolbyVisionMenu -> "Atmos 3D & Vision HDR Aktif"
@@ -2230,9 +2291,9 @@ fun TabletOrMobileToolbar(
         if (showClearBrowsingDataConfirm) {
             AlertDialog(
                 onDismissRequest = { showClearBrowsingDataConfirm = false },
-                title = { Text("Hapus Data Penjelajahan?", fontWeight = FontWeight.SemiBold) },
+                title = { Text(stringResource(R.string.dialog_clear_browsing_title), fontWeight = FontWeight.SemiBold) },
                 text = {
-                    Text("Tindakan ini akan menghapus seluruh riwayat penjelajahan, cache, cookie situs, dan menutup tab yang sedang aktif.")
+                    Text(stringResource(R.string.dialog_clear_browsing_body))
                 },
                 confirmButton = {
                     Button(
@@ -2247,7 +2308,7 @@ fun TabletOrMobileToolbar(
                             contentColor = MaterialTheme.colorScheme.onError
                         )
                     ) {
-                        Text("Hapus Semua")
+                        Text(stringResource(R.string.adshield_clear_all))
                     }
                 },
                 dismissButton = {
@@ -2282,7 +2343,11 @@ fun TabletOrMobileToolbar(
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     val clipLabel = "URL"
                                     clipboard.setPrimaryClip(ClipData.newPlainText(clipLabel, activeTab.url))
-                                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.omnibox_link_copied_toast),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                     focusManager.clearFocus()
                                 },
                                 label = { Text(stringResource(R.string.omnibox_copy_link), fontSize = 12.sp) },
@@ -2299,19 +2364,53 @@ fun TabletOrMobileToolbar(
                         AssistChip(
                             onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val pasted = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
-                                if (!pasted.isNullOrBlank()) {
-                                    onAddressValueChange(pasted)
-                                    viewModel.navigateTo(pasted)
-                                    focusManager.clearFocus()
+                                val rawText = runCatching {
+                                    clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+                                }.getOrNull()
+                                if (rawText.isNullOrBlank()) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.omnibox_clipboard_empty_toast),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 } else {
-                                    Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                                    val safePasted = com.example.manager.SearchEngineManager.sanitizeClipboardForPasteAndGo(rawText)
+                                    if (safePasted != null) {
+                                        onAddressValueChange(safePasted)
+                                        viewModel.navigateTo(safePasted)
+                                        focusManager.clearFocus()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.omnibox_paste_blocked_toast),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 }
                             },
                             label = { Text(stringResource(R.string.omnibox_paste_go), fontSize = 12.sp) },
                             leadingIcon = { Icon(Icons.Outlined.ContentPaste, null, modifier = Modifier.size(15.dp)) }
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    OmniboxQuickSearchChipsRow(
+                        selectedEngineName = selectedSearchEngine,
+                        onSelectEngine = { engine ->
+                            viewModel.setSearchEngine(engine.engineName)
+                            val typed = addressInput.trim()
+                            if (typed.isNotEmpty() && typed != activeTab.url) {
+                                viewModel.navigateTo(typed)
+                                focusManager.clearFocus()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.omnibox_search_engine_switched, engine.engineName),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    )
 
                     val query = addressInput.trim().lowercase()
                     val suggestions = remember(query, bookmarks, history) {
@@ -2393,6 +2492,43 @@ fun SidebarTabsPanel(
     activeTabId: String,
     modifier: Modifier = Modifier
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedGroup by remember { mutableStateOf<String?>(null) }
+    var pinnedOnly by remember { mutableStateOf(false) }
+    var groupEditTab by remember { mutableStateOf<BrowserTab?>(null) }
+
+    val availableGroups = remember(tabs) {
+        tabs.mapNotNull { it.groupName?.takeIf { g -> g.isNotBlank() } }.distinct().sorted()
+    }
+    val pinnedCount = remember(tabs) { tabs.count { it.isPinned } }
+    val visibleTabs = remember(tabs, searchQuery, selectedGroup, pinnedOnly) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        val matched = tabs.filter { tab ->
+            if (pinnedOnly && !tab.isPinned) return@filter false
+            if (!selectedGroup.isNullOrBlank() && tab.groupName != selectedGroup) return@filter false
+            if (q.isNotEmpty()) {
+                val okTitle = tab.title.lowercase(Locale.US).contains(q)
+                val okUrl = tab.url.lowercase(Locale.US).contains(q)
+                val okGroup = tab.groupName?.lowercase(Locale.US)?.contains(q) == true
+                if (!okTitle && !okUrl && !okGroup) return@filter false
+            }
+            true
+        }
+        matched.filter { it.isPinned } + matched.filter { !it.isPinned }
+    }
+
+    groupEditTab?.let { target ->
+        TabGroupAssignDialog(
+            currentGroup = target.groupName,
+            existingGroups = availableGroups,
+            onConfirm = { newGroup ->
+                viewModel.setTabGroup(target.id, newGroup)
+                groupEditTab = null
+            },
+            onDismiss = { groupEditTab = null }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -2443,14 +2579,28 @@ fun SidebarTabsPanel(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        TabSearchAndGroupFilterBar(
+            searchQuery = searchQuery,
+            onSearchQueryChange = { searchQuery = it },
+            availableGroups = availableGroups,
+            selectedGroup = selectedGroup,
+            onSelectGroup = { selectedGroup = it },
+            pinnedCount = pinnedCount,
+            pinnedOnly = pinnedOnly,
+            onTogglePinnedOnly = { pinnedOnly = it }
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(tabs, key = { it.id }) { tab ->
+            items(visibleTabs, key = { it.id }) { tab ->
                 val isActive = tab.id == activeTabId
+                var showRowMenu by remember(tab.id) { mutableStateOf(false) }
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2467,6 +2617,15 @@ fun SidebarTabsPanel(
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (tab.isPinned) {
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = stringResource(R.string.tab_pinned_badge),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
                         if (tab.isPrivate) {
                             Icon(
                                 imageVector = Icons.Default.VisibilityOff,
@@ -2487,13 +2646,32 @@ fun SidebarTabsPanel(
                                 overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            Text(
-                                text = tab.url.ifBlank { "chrome://newtab" },
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (!tab.groupName.isNullOrBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = tab.groupName,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = tab.url.ifBlank { "chrome://newtab" },
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         if (tab.isPlayingAudio) {
                             IconButton(
@@ -2508,16 +2686,75 @@ fun SidebarTabsPanel(
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = { viewModel.removeTab(tab.id) },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { showRowMenu = true },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.menu_more_options),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showRowMenu,
+                                onDismissRequest = { showRowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                if (tab.isPinned) R.string.tab_action_unpin
+                                                else R.string.tab_action_pin
+                                            )
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                                    onClick = {
+                                        showRowMenu = false
+                                        viewModel.togglePinTab(tab.id)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_action_duplicate)) },
+                                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                    onClick = {
+                                        showRowMenu = false
+                                        viewModel.duplicateTab(tab.id)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_action_assign_group)) },
+                                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                                    onClick = {
+                                        showRowMenu = false
+                                        groupEditTab = tab
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.tab_action_close_others)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Close, null) },
+                                    onClick = {
+                                        showRowMenu = false
+                                        viewModel.closeOtherTabs(tab.id)
+                                    }
+                                )
+                            }
+                        }
+                        if (!tab.isPinned) {
+                            IconButton(
+                                onClick = { viewModel.removeTab(tab.id) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2538,8 +2775,8 @@ fun SidebarBookmarksPanel(
     if (showClearBookmarksConfirm) {
         AlertDialog(
             onDismissRequest = { showClearBookmarksConfirm = false },
-            title = { Text("Hapus Semua Bookmark?", fontWeight = FontWeight.SemiBold) },
-            text = { Text("Seluruh bookmark yang tersimpan akan dihapus secara permanen.") },
+            title = { Text(stringResource(R.string.dialog_clear_bookmarks_title), fontWeight = FontWeight.SemiBold) },
+            text = { Text(stringResource(R.string.dialog_clear_bookmarks_body)) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -2552,7 +2789,7 @@ fun SidebarBookmarksPanel(
                         contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) {
-                    Text("Hapus Semua")
+                    Text(stringResource(R.string.adshield_clear_all))
                 }
             },
             dismissButton = {
@@ -2679,8 +2916,8 @@ fun SidebarHistoryPanel(
     if (showClearHistoryConfirm) {
         AlertDialog(
             onDismissRequest = { showClearHistoryConfirm = false },
-            title = { Text("Hapus Semua Riwayat?", fontWeight = FontWeight.SemiBold) },
-            text = { Text("Seluruh riwayat kunjungan halaman akan dihapus secara permanen.") },
+            title = { Text(stringResource(R.string.dialog_clear_history_title), fontWeight = FontWeight.SemiBold) },
+            text = { Text(stringResource(R.string.dialog_clear_history_body)) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -2693,7 +2930,7 @@ fun SidebarHistoryPanel(
                         contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) {
-                    Text("Hapus Semua")
+                    Text(stringResource(R.string.adshield_clear_all))
                 }
             },
             dismissButton = {
@@ -2824,9 +3061,38 @@ fun MobileTabsDialog(
         mutableStateOf(activeTab?.isPrivate == true)
     }
     var showTabSwitcherMenu by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedGroup by remember { mutableStateOf<String?>(null) }
+    var pinnedOnly by remember { mutableStateOf(false) }
+    var groupEditTab by remember { mutableStateOf<BrowserTab?>(null) }
 
-    val filteredTabs = remember(tabs, showIncognitoTabs) {
+    val scopedModeTabs = remember(tabs, showIncognitoTabs) {
         tabs.filter { it.isPrivate == showIncognitoTabs }
+    }
+    val availableGroups = remember(scopedModeTabs) {
+        scopedModeTabs.mapNotNull { it.groupName?.takeIf { g -> g.isNotBlank() } }.distinct().sorted()
+    }
+    val pinnedCount = remember(scopedModeTabs) { scopedModeTabs.count { it.isPinned } }
+    val filteredTabs = remember(tabs, showIncognitoTabs, searchQuery, selectedGroup, pinnedOnly) {
+        BrowserViewModel.filterAndOrderTabs(
+            tabs = tabs,
+            isIncognito = showIncognitoTabs,
+            query = searchQuery,
+            selectedGroup = selectedGroup,
+            pinnedOnly = pinnedOnly
+        )
+    }
+
+    groupEditTab?.let { target ->
+        TabGroupAssignDialog(
+            currentGroup = target.groupName,
+            existingGroups = availableGroups,
+            onConfirm = { newGroup ->
+                viewModel.setTabGroup(target.id, newGroup)
+                groupEditTab = null
+            },
+            onDismiss = { groupEditTab = null }
+        )
     }
     val regularCount = remember(tabs) { tabs.count { !it.isPrivate } }
     val incognitoCount = remember(tabs) { tabs.count { it.isPrivate } }
@@ -3019,6 +3285,14 @@ fun MobileTabsDialog(
                                         }
                                     )
                                     DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.tab_close_all_unpinned)) },
+                                        leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                                        onClick = {
+                                            showTabSwitcherMenu = false
+                                            viewModel.closeAllUnpinnedTabs(isIncognito = showIncognitoTabs)
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text(stringResource(R.string.tab_close_all), color = MaterialTheme.colorScheme.error) },
                                         leadingIcon = { Icon(Icons.Outlined.Close, null, tint = MaterialTheme.colorScheme.error) },
                                         onClick = {
@@ -3038,6 +3312,18 @@ fun MobileTabsDialog(
                             }
                         }
                     }
+
+                    TabSearchAndGroupFilterBar(
+                        searchQuery = searchQuery,
+                        onSearchQueryChange = { searchQuery = it },
+                        availableGroups = availableGroups,
+                        selectedGroup = selectedGroup,
+                        onSelectGroup = { selectedGroup = it },
+                        pinnedCount = pinnedCount,
+                        pinnedOnly = pinnedOnly,
+                        onTogglePinnedOnly = { pinnedOnly = it },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
 
                     if (filteredTabs.isEmpty()) {
                         Box(
@@ -3148,28 +3434,111 @@ fun MobileTabsDialog(
                                                 }
                                             }
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = tab.title.ifBlank { "Tab Baru" },
-                                                style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontFamily = SpaceGroteskFontFamily,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.5.sp
-                                                ),
-                                                color = textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            IconButton(
-                                                onClick = { viewModel.removeTab(tab.id) },
-                                                modifier = Modifier.minimumInteractiveComponentSize().size(32.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Close,
-                                                    contentDescription = "Tutup tab ${tab.title.ifBlank { "Tab Baru" }}",
-                                                    tint = textSecondary,
-                                                    modifier = Modifier.size(16.dp)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tab.title.ifBlank { "Tab Baru" },
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontFamily = SpaceGroteskFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 12.5.sp
+                                                    ),
+                                                    color = textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
+                                                if (!tab.groupName.isNullOrBlank()) {
+                                                    Text(
+                                                        text = tab.groupName,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        color = if (showIncognitoTabs) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            var showCardMenu by remember(tab.id) { mutableStateOf(false) }
+                                            Box {
+                                                IconButton(
+                                                    onClick = { showCardMenu = true },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.MoreVert,
+                                                        contentDescription = stringResource(R.string.menu_more_options),
+                                                        tint = textSecondary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                                DropdownMenu(
+                                                    expanded = showCardMenu,
+                                                    onDismissRequest = { showCardMenu = false }
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                stringResource(
+                                                                    if (tab.isPinned) R.string.tab_action_unpin
+                                                                    else R.string.tab_action_pin
+                                                                )
+                                                            )
+                                                        },
+                                                        leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                                                        onClick = {
+                                                            showCardMenu = false
+                                                            viewModel.togglePinTab(tab.id)
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.tab_action_duplicate)) },
+                                                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                                                        onClick = {
+                                                            showCardMenu = false
+                                                            viewModel.duplicateTab(tab.id)
+                                                            viewModel.setTabsDialogVisible(false)
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.tab_action_assign_group)) },
+                                                        leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                                                        onClick = {
+                                                            showCardMenu = false
+                                                            groupEditTab = tab
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.tab_action_close_others)) },
+                                                        leadingIcon = { Icon(Icons.Outlined.Close, null) },
+                                                        onClick = {
+                                                            showCardMenu = false
+                                                            viewModel.closeOtherTabs(tab.id)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            if (tab.isPinned) {
+                                                IconButton(
+                                                    onClick = { viewModel.togglePinTab(tab.id) },
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.PushPin,
+                                                        contentDescription = stringResource(R.string.tab_action_unpin),
+                                                        tint = if (showIncognitoTabs) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            } else {
+                                                IconButton(
+                                                    onClick = { viewModel.removeTab(tab.id) },
+                                                    modifier = Modifier.minimumInteractiveComponentSize().size(32.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Tutup tab ${tab.title.ifBlank { "Tab Baru" }}",
+                                                        tint = textSecondary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -3306,8 +3675,8 @@ fun MobileBookmarksDialog(
     if (showClearBookmarksConfirm) {
         AlertDialog(
             onDismissRequest = { showClearBookmarksConfirm = false },
-            title = { Text("Hapus Semua Bookmark?", fontWeight = FontWeight.SemiBold) },
-            text = { Text("Seluruh bookmark yang tersimpan akan dihapus secara permanen.") },
+            title = { Text(stringResource(R.string.dialog_clear_bookmarks_title), fontWeight = FontWeight.SemiBold) },
+            text = { Text(stringResource(R.string.dialog_clear_bookmarks_body)) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -3320,7 +3689,7 @@ fun MobileBookmarksDialog(
                         contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) {
-                    Text("Hapus Semua")
+                    Text(stringResource(R.string.adshield_clear_all))
                 }
             },
             dismissButton = {
@@ -3495,8 +3864,8 @@ fun MobileHistoryDialog(
     if (showClearHistoryConfirm) {
         AlertDialog(
             onDismissRequest = { showClearHistoryConfirm = false },
-            title = { Text("Hapus Semua Riwayat?", fontWeight = FontWeight.SemiBold) },
-            text = { Text("Seluruh riwayat kunjungan halaman akan dihapus secara permanen.") },
+            title = { Text(stringResource(R.string.dialog_clear_history_title), fontWeight = FontWeight.SemiBold) },
+            text = { Text(stringResource(R.string.dialog_clear_history_body)) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -3509,7 +3878,7 @@ fun MobileHistoryDialog(
                         contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) {
-                    Text("Hapus Semua")
+                    Text(stringResource(R.string.adshield_clear_all))
                 }
             },
             dismissButton = {
@@ -4505,6 +4874,8 @@ fun DesktopToolbar(
     onAddressFocusChanged: (Boolean) -> Unit = {}
 ) {
     var showDesktopOverflowMenu by remember { mutableStateOf(false) }
+    var isDesktopOmniboxFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     val inspectToolsEnabled by viewModel.inspectToolsEnabled.collectAsState()
     val adBlockEnabledState by viewModel.adBlockEnabled.collectAsState()
     val selectedSearchEngine by viewModel.selectedSearchEngine.collectAsState()
@@ -4524,6 +4895,7 @@ fun DesktopToolbar(
         modifier = Modifier.fillMaxWidth(),
         color = toolbarBg
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val isCompactDesktop = maxWidth < 620.dp
             val isMobileDesktop = maxWidth < 460.dp
@@ -4662,7 +5034,10 @@ fun DesktopToolbar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(addressBarFocusRequester)
-                                .onFocusChanged { onAddressFocusChanged(it.isFocused) },
+                                .onFocusChanged {
+                                    isDesktopOmniboxFocused = it.isFocused
+                                    onAddressFocusChanged(it.isFocused)
+                                },
                             cursorBrush = SolidColor(accentTint)
                         )
                     }
@@ -4997,6 +5372,54 @@ fun DesktopToolbar(
                                         onOpenFindInPage()
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.menu_reading_list)) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, null) },
+                                    onClick = {
+                                        showDesktopOverflowMenu = false
+                                        viewModel.setReadingListVisible(true)
+                                    }
+                                )
+                                if (activeTab.url.isNotBlank() && activeTab.url != "about:blank") {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.menu_save_reading_list)) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, null) },
+                                        onClick = {
+                                            showDesktopOverflowMenu = false
+                                            viewModel.saveCurrentPageToReadingList(
+                                                webView = viewModel.webViewPool[activeTab.id],
+                                                tab = activeTab
+                                            ) { saved, blockedIncognito ->
+                                                val msgRes = when {
+                                                    blockedIncognito -> R.string.reading_list_incognito_blocked
+                                                    saved -> R.string.reading_list_saved_toast
+                                                    else -> R.string.reading_list_save_failed_toast
+                                                }
+                                                Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.menu_save_pdf_print)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                                        onClick = {
+                                            showDesktopOverflowMenu = false
+                                            val wv = viewModel.webViewPool[activeTab.id]
+                                            val launched = wv != null && com.example.manager.PageExportManager.printWebView(
+                                                context = context,
+                                                webView = wv,
+                                                rawTitle = activeTab.title
+                                            )
+                                            if (!launched) {
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.print_pdf_unavailable_toast),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    )
+                                }
                                 if (inspectToolsEnabled) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.menu_developer_tools)) },
@@ -5022,6 +5445,97 @@ fun DesktopToolbar(
                     }
                 }
             }
+        }
+        AnimatedVisibility(
+            visible = isDesktopOmniboxFocused,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (activeTab.url.isNotBlank() && activeTab.url != "about:blank") {
+                        AssistChip(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val clipLabel = "URL"
+                                clipboard.setPrimaryClip(ClipData.newPlainText(clipLabel, activeTab.url))
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.omnibox_link_copied_toast),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                focusManager.clearFocus()
+                            },
+                            label = { Text(stringResource(R.string.omnibox_copy_link), fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(15.dp)) }
+                        )
+                        AssistChip(
+                            onClick = { onAddressValueChange(activeTab.url) },
+                            label = { Text(stringResource(R.string.omnibox_edit_url), fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(15.dp)) }
+                        )
+                    }
+                    AssistChip(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val rawText = runCatching {
+                                clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+                            }.getOrNull()
+                            if (rawText.isNullOrBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.omnibox_clipboard_empty_toast),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                val safePasted = com.example.manager.SearchEngineManager.sanitizeClipboardForPasteAndGo(rawText)
+                                if (safePasted != null) {
+                                    onAddressValueChange(safePasted)
+                                    viewModel.navigateTo(safePasted)
+                                    focusManager.clearFocus()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.omnibox_paste_blocked_toast),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        },
+                        label = { Text(stringResource(R.string.omnibox_paste_go), fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Outlined.ContentPaste, null, modifier = Modifier.size(15.dp)) }
+                    )
+                }
+                OmniboxQuickSearchChipsRow(
+                    selectedEngineName = selectedSearchEngine,
+                    onSelectEngine = { engine ->
+                        viewModel.setSearchEngine(engine.engineName)
+                        val typed = addressInput.trim()
+                        if (typed.isNotEmpty() && typed != activeTab.url) {
+                            viewModel.navigateTo(typed)
+                            focusManager.clearFocus()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.omnibox_search_engine_switched, engine.engineName),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                )
+            }
+        }
         }
     }
 }

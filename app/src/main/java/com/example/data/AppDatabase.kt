@@ -41,11 +41,16 @@ enum class DatabaseEncryptionStatus(
     )
 }
 
-@Database(entities = [HistoryItem::class, BookmarkItem::class, DownloadItem::class], version = 2, exportSchema = false)
+@Database(
+    entities = [HistoryItem::class, BookmarkItem::class, DownloadItem::class, PasswordItem::class],
+    version = 3,
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun downloadDao(): DownloadDao
+    abstract fun passwordDao(): PasswordDao
 
     companion object {
         private const val TAG = "AppDatabase"
@@ -87,6 +92,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `passwords` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`origin` TEXT NOT NULL, " +
+                        "`siteName` TEXT NOT NULL, " +
+                        "`username` TEXT NOT NULL, " +
+                        "`encryptedPasswordPq` TEXT NOT NULL, " +
+                        "`encryptedNotesPq` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_passwords_origin` ON `passwords` (`origin`)"
+                )
+            }
+        }
+
         private fun isUnitTestEnvironment(): Boolean {
             val fp = Build.FINGERPRINT?.lowercase() ?: ""
             return fp.contains("robolectric")
@@ -119,7 +144,7 @@ abstract class AppDatabase : RoomDatabase() {
                         AppDatabase::class.java,
                         ENCRYPTED_DB_NAME
                     )
-                        .addMigrations(MIGRATION_1_2)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                         .openHelperFactory(SupportOpenHelperFactory(passphrase.toByteArray(Charsets.UTF_8)))
 
                     if (com.example.BuildConfig.DEBUG && System.getenv("ALLOW_DESTRUCTIVE_MIGRATION") != null) {
@@ -169,7 +194,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     LEGACY_DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .allowMainThreadQueries()
                     .build()
 

@@ -48,9 +48,73 @@ object FilterListManager {
         val ruleSet: AbpRuleEngine.RuleSet
     )
 
+    enum class CustomRuleValidationError {
+        EMPTY,
+        TOO_LONG,
+        UNSAFE_SYNTAX,
+        UNSAFE_COSMETIC_SELECTOR,
+        UNPARSEABLE
+    }
+
+    internal const val MAX_CUSTOM_RULE_LINE_LENGTH = 512
+
     @Volatile
     private var cachedRules: ParsedRules? = null
+
+    @Volatile
+    private var cachedBaseRawText: String? = null
+
     private val loadMutex = Mutex()
+
+    /**
+     * Validates a single user-authored ABP/uBO filter rule line.
+     * Supports network block rules (`||ads.example.com^`), allowlist exceptions (`@@||safe.example.com^`),
+     * and safe cosmetic rules (`example.com##.banner`, `##.sponsored`) while rejecting scriptlet injection,
+     * active HTML/JS syntax, and unsafe CSS selectors via [AbpRuleEngine.isSafeCosmeticSelector].
+     */
+    fun validateCustomAbpRule(rawRule: String): Pair<String?, CustomRuleValidationError?> {
+        val trimmed = rawRule.trim()
+        if (trimmed.isEmpty()) return null to CustomRuleValidationError.EMPTY
+        if (trimmed.length > MAX_CUSTOM_RULE_LINE_LENGTH) return null to CustomRuleValidationError.TOO_LONG
+        if (trimmed.any { it == '\n' || it == '\r' || it == '\u0000' }) {
+            return null to CustomRuleValidationError.UNSAFE_SYNTAX
+        }
+
+        val lower = trimmed.lowercase(Locale.US)
+        if (lower.contains("##+js") ||
+            lower.contains("#@#+js") ||
+            lower.contains("#%#") ||
+            lower.contains("#$#") ||
+            lower.contains("#?#") ||
+            lower.contains("<script") ||
+            lower.contains("javascript:")
+        ) {
+            return null to CustomRuleValidationError.UNSAFE_SYNTAX
+        }
+
+        if (trimmed.startsWith("!") || trimmed.startsWith("[")) {
+            return null to CustomRuleValidationError.UNPARSEABLE
+        }
+        if (trimmed.startsWith("/") && trimmed.endsWith("/") && trimmed.length > 2) {
+            return null to CustomRuleValidationError.UNPARSEABLE
+        }
+
+        if (trimmed.contains("#@#") || trimmed.contains("##")) {
+            val marker = if (trimmed.contains("#@#")) "#@#" else "##"
+            val parts = trimmed.split(marker, limit = 2)
+            if (parts.size != 2) return null to CustomRuleValidationError.UNPARSEABLE
+            val selector = parts[1].trim()
+            if (selector.isEmpty() || !AbpRuleEngine.isSafeCosmeticSelector(selector)) {
+                return null to CustomRuleValidationError.UNSAFE_COSMETIC_SELECTOR
+            }
+        }
+
+        val parsed = AbpRuleEngine.build(sequenceOf(trimmed))
+        if (parsed.totalRulesParsed <= 0) {
+            return null to CustomRuleValidationError.UNPARSEABLE
+        }
+        return trimmed to null
+    }
 
     internal fun isSafeFilterListUrl(
         urlStr: String,
@@ -154,35 +218,49 @@ object FilterListManager {
         return out.toString(Charsets.UTF_8.name())
     }
 
+    private fun loadBaseRawRules(context: Context): String {
+        val cacheFile = File(context.cacheDir, "adblock_rules.txt")
+        return if (cacheFile.exists() &&
+            cacheFile.length() in 1..MAX_TOTAL_CACHE_BYTES.toLong() &&
+            System.currentTimeMillis() - cacheFile.lastModified() < CACHE_DURATION_MS
+        ) {
+            Log.d(TAG, "Loading rules from cache (${cacheFile.length() / 1024}KB)")
+            try {
+                cacheFile.inputStream().use { readBoundedUtf8Stream(it, MAX_TOTAL_CACHE_BYTES) }
+            } catch (_: Exception) {
+                null
+            } ?: run {
+                cacheFile.delete()
+                downloadAllLists(context, cacheFile)
+            }
+        } else {
+            if (cacheFile.exists() && cacheFile.length() > MAX_TOTAL_CACHE_BYTES) {
+                cacheFile.delete()
+            }
+            Log.d(TAG, "Downloading fresh filter lists...")
+            downloadAllLists(context, cacheFile)
+        }
+    }
+
     suspend fun loadRules(context: Context): ParsedRules = withContext(Dispatchers.IO) {
         cachedRules?.let { return@withContext it }
         loadMutex.withLock {
             cachedRules?.let { return@withLock it }
+            val rawText = loadBaseRawRules(context)
+            cachedBaseRawText = rawText
+            val customRules = runCatching { SettingsManager(context).getCustomAbpRules() }.getOrDefault(emptyList())
+            parseRulesWithCustom(rawText, customRules).also { cachedRules = it }
+        }
+    }
 
-            val cacheFile = File(context.cacheDir, "adblock_rules.txt")
-
-            val rawText = if (cacheFile.exists() &&
-                cacheFile.length() in 1..MAX_TOTAL_CACHE_BYTES.toLong() &&
-                System.currentTimeMillis() - cacheFile.lastModified() < CACHE_DURATION_MS
-            ) {
-                Log.d(TAG, "Loading rules from cache (${cacheFile.length() / 1024}KB)")
-                try {
-                    cacheFile.inputStream().use { readBoundedUtf8Stream(it, MAX_TOTAL_CACHE_BYTES) }
-                } catch (_: Exception) {
-                    null
-                } ?: run {
-                    cacheFile.delete()
-                    downloadAllLists(context, cacheFile)
-                }
-            } else {
-                if (cacheFile.exists() && cacheFile.length() > MAX_TOTAL_CACHE_BYTES) {
-                    cacheFile.delete()
-                }
-                Log.d(TAG, "Downloading fresh filter lists...")
-                downloadAllLists(context, cacheFile)
-            }
-
-            parseRules(rawText).also { cachedRules = it }
+    /**
+     * Rebuilds the in-memory [AbpRuleEngine.RuleSet] by combining the cached base list with the
+     * user's sanitized custom ABP/uBO filter rules so changes apply immediately across all tabs.
+     */
+    suspend fun reloadWithCustomRules(context: Context, customRules: List<String>): ParsedRules = withContext(Dispatchers.IO) {
+        loadMutex.withLock {
+            val baseText = cachedBaseRawText ?: loadBaseRawRules(context).also { cachedBaseRawText = it }
+            parseRulesWithCustom(baseText, customRules).also { cachedRules = it }
         }
     }
 
@@ -339,11 +417,21 @@ object FilterListManager {
     }
 
     internal fun parseRules(raw: String): ParsedRules {
-        val ruleSet = AbpRuleEngine.build(raw.lineSequence())
+        return parseRulesWithCustom(raw, emptyList())
+    }
+
+    internal fun parseRulesWithCustom(baseRaw: String, customRules: List<String>): ParsedRules {
+        val validCustom = customRules.mapNotNull { validateCustomAbpRule(it).first }
+        val combinedSequence = if (validCustom.isEmpty()) {
+            baseRaw.lineSequence()
+        } else {
+            baseRaw.lineSequence() + validCustom.asSequence()
+        }
+        val ruleSet = AbpRuleEngine.build(combinedSequence)
 
         com.yourbrowser.adblock.AdblockLogger.d(
             TAG,
-            "Parsed: block=${ruleSet.blockRules.size} allow=${ruleSet.allowRules.size} domains=${ruleSet.domainOnlyBlock.size} skipped=${ruleSet.totalRulesSkipped} cosmetic=${ruleSet.cosmetic.globalSelectors.size}"
+            "Parsed: block=${ruleSet.blockRules.size} allow=${ruleSet.allowRules.size} domains=${ruleSet.domainOnlyBlock.size} custom=${validCustom.size} skipped=${ruleSet.totalRulesSkipped} cosmetic=${ruleSet.cosmetic.globalSelectors.size}"
         )
 
         return ParsedRules(
