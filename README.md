@@ -109,3 +109,15 @@ AdBlock Browser **tidak menyertakan SDK analitik atau telemetri pihak ketiga**. 
 2. **Resolusi DNS-over-HTTPS (DoH):** Hanya ke provider DoH yang dipilih pengguna (default: AdGuard DNS, dapat diubah ke AdGuard Family, Cloudflare Security, Quad9, Mullvad Adblock, Custom HTTPS, atau dimatikan).
 3. **Android Safe Browsing:** Verifikasi keamanan URL bawaan Android WebView (`safeBrowsingEnabled = true`).
 4. **Unduhan & Ekstensi Atas Permintaan Pengguna:** File atau skrip HTTPS yang secara eksplisit diminta pengguna, dilindungi validasi anti-SSRF (`FilterListManager.SAFE_PUBLIC_DNS`), blokir downgrade HTTPS, dan `CacheControl.FORCE_NETWORK`. Daftar filter bawaan dibundel secara lokal (`assets/adblock/fallback.txt`) untuk menjaga kepatuhan lisensi (`ATRIBUSI.md`).
+
+---
+
+## Kontributor & Kolaborasi AI
+
+| Kontributor | Peran & Kontribusi Utama |
+| --- | --- |
+| **Alex Hutajulu** ([@AlexHutajulu](https://github.com/AlexHutajulu)) | Pemilik Proyek, Pengembang Utama, Desain Produk & Pemeliharaan Rilis |
+| **Google Antigravity** *(Google DeepMind — Agentic AI Coding Assistant)* | Arsitektur & implementasi Kriptografi Hibrida Pasca-Kuantum (`ML-KEM-1024 + X25519`, `ML-DSA-87 + Ed25519`, `Cascade AEAD`, `QuantumTlsHardening`), Audit Keamanan & Remediasi (`SECURITY-AUDIT-REPORT.md`), Brankas Sandi Pasca-Kuantum & Biometric Lock, Backup `.alexvault` (`AQP1`) & Ekspor Log Audit, Multi-Provider DoH TLS 1.3, Manajer Aturan AdShield (Whitelist, Zapper, Filter ABP Kustom), Manajemen Tab Pro, Simpan PDF/Print & Daftar Bacaan Offline, Omnibox Paste & Go + Quick Search Switcher, Lokalisasi 100% ID/EN, Unit Tests, serta Konfigurasi CI |
+
+Daftar lengkap kolaborasi asisten AI (termasuk **Google Gemini**, **Anthropic Claude**, **OpenAI ChatGPT**, dan **Meta Muse**) serta pernyataan bebas lisensi pihak ketiga dapat dilihat pada [ATRIBUSI.md](ATRIBUSI.md).
+
