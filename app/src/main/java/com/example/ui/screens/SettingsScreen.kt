@@ -1,12 +1,16 @@
 package com.example.ui.screens
 
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,6 +21,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,7 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -33,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.manager.AdBlockMode
+import com.example.manager.AppAccentPreset
 import com.example.manager.AppLanguage
 import com.example.manager.AppTheme
 import com.example.manager.DisplayMode
@@ -45,8 +55,10 @@ import com.example.ui.components.SettingsSection
 import com.example.ui.components.SettingsSliderRow
 import com.example.ui.components.SettingsSwitchRow
 import com.example.ui.theme.AdBlockRadius
-import com.example.ui.theme.LiquidGlassRadioButton
+import com.example.ui.theme.MonoBadgeTextStyle
+import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.WindowLayoutProfile
+import com.example.ui.theme.accentPaletteSpecOf
 import com.example.ui.viewmodel.BrowserViewModel
 
 enum class SettingsCategory(val titleRes: Int, val icon: ImageVector) {
@@ -71,8 +83,9 @@ fun SettingsScreen(
     val isTrackerEnabled by viewModel.trackerBlockEnabled.collectAsState()
     val isAdguardDnsLayerEnabled by viewModel.adguardDnsLayerEnabled.collectAsState()
     val currentTheme by viewModel.appTheme.collectAsState()
+    val currentAccentPreset by viewModel.accentPreset.collectAsState()
+    val dynamicColorEnabled by viewModel.dynamicColorEnabled.collectAsState()
     val currentMode by viewModel.displayMode.collectAsState()
-    val liquidGlassEnabled by viewModel.liquidGlassEnabled.collectAsState()
     val isInspectToolsEnabled by viewModel.inspectToolsEnabled.collectAsState()
     val allowScreenRecording by viewModel.allowScreenRecording.collectAsState()
     val isStreamingBoostEnabled by viewModel.streamingBoostEnabled.collectAsState()
@@ -770,6 +783,7 @@ fun SettingsScreen(
 
     @Composable
     fun renderAppearanceSection() {
+        val haptic = LocalHapticFeedback.current
         val desktopZoomScale by viewModel.desktopZoomScale.collectAsState()
         var adaptiveZoomBounds by remember(desktopZoomScale) {
             val minBound = (desktopZoomScale - 25).coerceIn(50, 150).toFloat()
@@ -777,20 +791,202 @@ fun SettingsScreen(
             mutableStateOf(minBound..maxBound)
         }
         SettingsSection(title = stringResource(R.string.settings_cat_appearance)) {
+            // ── 2026 Expressive Accent Color Picker & Live Preview ───────────
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Live Miniature Theme Preview Banner
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AdBlockRadius.lg),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(30.dp),
+                            shape = RoundedCornerShape(AdBlockRadius.pill),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "adblock.browser",
+                                    style = MonoBadgeTextStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.secondary)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(AdBlockRadius.pill),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = if (dynamicColorEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "AUTO"
+                                else currentAccentPreset.name.take(6),
+                                style = MonoBadgeTextStyle,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column {
+                    Text(
+                        text = stringResource(R.string.pref_accent_color_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.pref_accent_color_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AppAccentPreset.entries.forEach { preset ->
+                        val spec = accentPaletteSpecOf(preset)
+                        val isSelected = !dynamicColorEnabled && currentAccentPreset == preset
+                        val presetLabel = when (preset) {
+                            AppAccentPreset.COBALT -> stringResource(R.string.accent_preset_cobalt)
+                            AppAccentPreset.EMERALD -> stringResource(R.string.accent_preset_emerald)
+                            AppAccentPreset.CORAL -> stringResource(R.string.accent_preset_coral)
+                            AppAccentPreset.VIOLET -> stringResource(R.string.accent_preset_violet)
+                            AppAccentPreset.AMBER -> stringResource(R.string.accent_preset_amber)
+                            AppAccentPreset.MONOCHROME -> stringResource(R.string.accent_preset_monochrome)
+                        }
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setDynamicColorEnabled(false)
+                                viewModel.setAccentPreset(preset)
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.accent_changed_toast, presetLabel),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            shape = RoundedCornerShape(AdBlockRadius.md),
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            ),
+                            modifier = Modifier
+                                .widthIn(min = 74.dp)
+                                .heightIn(min = 74.dp)
+                                .testTag("accent_swatch_${preset.name.lowercase()}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(spec.swatchPrimary)
+                                        .border(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = if (isSelected) MaterialTheme.colorScheme.surface else Color.White.copy(alpha = 0.25f),
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = presetLabel,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = presetLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = stringResource(R.string.pref_dynamic_color_title),
+                    subtitle = stringResource(R.string.pref_dynamic_color_summary),
+                    icon = Icons.Outlined.AutoAwesome,
+                    checked = dynamicColorEnabled,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.setDynamicColorEnabled(it)
+                    }
+                )
+            }
+
+            SettingsDivider()
             SettingsNavRow(
                 title = stringResource(R.string.pref_theme_title),
                 subtitle = stringResource(R.string.pref_theme_summary),
                 value = themeLabel,
                 icon = Icons.Outlined.Palette,
                 onClick = { showThemeDialog = true }
-            )
-            SettingsDivider()
-            SettingsSwitchRow(
-                title = stringResource(R.string.settings_liquid_glass_title),
-                subtitle = stringResource(R.string.settings_liquid_glass_summary),
-                icon = Icons.Outlined.BlurOn,
-                checked = liquidGlassEnabled,
-                onCheckedChange = { viewModel.setLiquidGlassEnabled(it) }
             )
             SettingsDivider()
             SettingsSwitchRow(
@@ -920,7 +1116,10 @@ fun SettingsScreen(
                 title = {
                     Text(
                         text = stringResource(R.string.settings_title),
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold
+                        )
                     )
                 },
                 navigationIcon = {
@@ -1167,7 +1366,7 @@ private fun <T> SingleChoiceSelectionDialog(
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            LiquidGlassRadioButton(
+                            RadioButton(
                                 selected = isSelected,
                                 onClick = { onSelect(value) }
                             )

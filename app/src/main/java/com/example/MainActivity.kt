@@ -184,7 +184,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             val currentTheme by viewModel.appTheme.collectAsState()
-            val liquidGlassEnabled by viewModel.liquidGlassEnabled.collectAsState()
+            val currentAccentPreset by viewModel.accentPreset.collectAsState()
+            val currentDynamicColor by viewModel.dynamicColorEnabled.collectAsState()
             val allowScreenRecording by viewModel.allowScreenRecording.collectAsState()
             val tabs by viewModel.tabs.collectAsState()
             val activeTabId by viewModel.activeTabId.collectAsState()
@@ -220,7 +221,8 @@ class MainActivity : AppCompatActivity() {
             ) {
                 MyApplicationTheme(
                     darkTheme = isDarkTheme,
-                    liquidGlassEnabled = liquidGlassEnabled
+                    accentPreset = currentAccentPreset,
+                    dynamicColor = currentDynamicColor
                 ) {
                     Scaffold(modifier = Modifier.fillMaxSize()) { _ ->
                         // Keep BrowserScreen mounted behind Settings so pooled WebViews survive route switches.

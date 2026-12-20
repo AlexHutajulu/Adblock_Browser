@@ -7,6 +7,10 @@ enum class AppTheme {
     SYSTEM, LIGHT, DARK
 }
 
+enum class AppAccentPreset {
+    COBALT, EMERALD, CORAL, VIOLET, AMBER, MONOCHROME
+}
+
 enum class DisplayMode {
     MOBILE, DESKTOP
 }
@@ -29,6 +33,8 @@ class SettingsManager(private val context: Context) {
         private const val KEY_TRACKER_BLOCK = "tracker_block_enabled"
         private const val KEY_ADGUARD_DNS = "adguard_dns_layer_enabled"
         private const val KEY_THEME = "app_theme"
+        private const val KEY_ACCENT_PRESET = "app_accent_preset_v1"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled_v1"
         private const val KEY_DISPLAY_MODE = "display_mode"
         private const val KEY_STREAMING_BOOST = "streaming_boost_enabled"
         private const val KEY_DOWNLOAD_ACCEL = "download_acceleration"
@@ -294,6 +300,21 @@ class SettingsManager(private val context: Context) {
         }
         set(value) = prefs.edit().putString(KEY_THEME, value.name).apply()
 
+    var accentPreset: AppAccentPreset
+        get() {
+            val name = prefs.getString(KEY_ACCENT_PRESET, AppAccentPreset.COBALT.name) ?: AppAccentPreset.COBALT.name
+            return try {
+                AppAccentPreset.valueOf(name)
+            } catch (_: Exception) {
+                AppAccentPreset.COBALT
+            }
+        }
+        set(value) = prefs.edit().putString(KEY_ACCENT_PRESET, value.name).apply()
+
+    var dynamicColorEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DYNAMIC_COLOR, false)
+        set(value) = prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, value).apply()
+
     var appLanguage: AppLanguage
         get() {
             val name = prefs.getString(AppLanguageManager.KEY_APP_LANGUAGE, AppLanguage.INDONESIAN.name) ?: AppLanguage.INDONESIAN.name
@@ -316,10 +337,6 @@ class SettingsManager(private val context: Context) {
     var isAutofillEnabled: Boolean
         get() = prefs.getBoolean("pref_autofill_v1", false)
         set(value) = prefs.edit().putBoolean("pref_autofill_v1", value).apply()
-
-    var liquidGlassEnabled: Boolean
-        get() = prefs.getBoolean("liquid_glass_enabled_v4", false)
-        set(value) = prefs.edit().putBoolean("liquid_glass_enabled_v4", value).apply()
 
     var dolbyAtmosEnabled: Boolean
         get() = prefs.getBoolean("dolby_atmos_enabled_v2", false)

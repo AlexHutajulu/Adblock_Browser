@@ -281,7 +281,7 @@ class PostQuantumCryptoTest {
             id = "usr_script_1",
             name = "My Script",
             jsCode = "console.log('hi');",
-            autoRunMode = JsAutoRunMode.AUTO_ALL_SITES,
+            autoRunMode = JsAutoRunMode.ALL_SITES,
             isEnabled = true,
             isBuiltInTemplate = false
         )
@@ -332,7 +332,7 @@ class PostQuantumCryptoTest {
             id = "usr_unsigned_1",
             name = "Injected Script",
             jsCode = "alert('evil');",
-            autoRunMode = JsAutoRunMode.AUTO_ALL_SITES,
+            autoRunMode = JsAutoRunMode.ALL_SITES,
             isEnabled = true,
             isBuiltInTemplate = false
         )

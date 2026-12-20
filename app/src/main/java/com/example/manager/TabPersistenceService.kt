@@ -102,9 +102,10 @@ object BackgroundMediaController {
         if (!inFlightUrls.add(trimmed)) return
         lastArtworkFetchTimestamp = now
 
+        val appCtx = context.applicationContext
         artworkExecutor.execute {
             try {
-                val bytes = downloadArtworkBytes(trimmed) ?: return@execute
+                val bytes = downloadArtworkBytes(appCtx, trimmed) ?: return@execute
                 val rawBitmap = decodeBoundedArtwork(bytes, ARTWORK_TARGET_SIZE) ?: return@execute
                 if (rawBitmap.width <= 0 || rawBitmap.height <= 0) return@execute
                 val framed = createRoundedCenterCropArtwork(rawBitmap, ARTWORK_TARGET_SIZE)
@@ -161,9 +162,16 @@ object BackgroundMediaController {
         }
 
     /** Fetches artwork with [FilterListManager.SAFE_PUBLIC_DNS], manual redirect checks, and a hard byte cap. */
-    private fun downloadArtworkBytes(initialUrl: String): ByteArray? {
+    private fun downloadArtworkBytes(appContext: Context, initialUrl: String): ByteArray? {
         var currentUrl = initialUrl
         var redirects = 0
+        val runtimeUa = try {
+            android.webkit.WebSettings.getDefaultUserAgent(appContext)
+                .replace("; wv", "")
+                .ifBlank { null }
+        } catch (_: Throwable) {
+            null
+        } ?: "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
         while (true) {
             if (!AppDownloadManager.isSafeDownloadUrl(currentUrl, resolveDns = true)) return null
             if (!currentUrl.startsWith("https://", ignoreCase = true)) return null
@@ -171,10 +179,7 @@ object BackgroundMediaController {
             val request = okhttp3.Request.Builder()
                 .url(currentUrl)
                 .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                )
+                .header("User-Agent", runtimeUa)
                 .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                 .get()
                 .build()

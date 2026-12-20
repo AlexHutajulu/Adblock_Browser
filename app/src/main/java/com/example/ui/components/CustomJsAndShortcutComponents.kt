@@ -382,25 +382,18 @@ private fun ShortcutActionPill(
     testTag: String,
     onClick: () -> Unit
 ) {
-    val pillInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pillShape = RoundedCornerShape(999.dp)
-    Box(
+    Surface(
+        onClick = onClick,
+        shape = pillShape,
+        color = containerColor,
+        border = BorderStroke(
+            width = 1.dp,
+            color = borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
         modifier = Modifier
-            .height(30.dp)
-            .interactiveLiquidGlass(
-                shape = pillShape,
-                isActive = isHighlighted,
-                elevation = if (isHighlighted) 3.dp else 1.5.dp,
-                interactionSource = pillInteraction
-            )
-            .clip(pillShape)
-            .clickable(
-                interactionSource = pillInteraction,
-                indication = ripple(),
-                onClick = onClick
-            )
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
+            .heightIn(min = 32.dp)
+            .testTag(testTag)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp),

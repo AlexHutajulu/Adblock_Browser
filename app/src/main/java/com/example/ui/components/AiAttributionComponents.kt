@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ui.theme.interactiveLiquidGlass
 
 @Composable
 fun AntigravityLogoIcon(
@@ -297,13 +296,12 @@ fun DeveloperAiAttributionSection(
     }
 
     if (showCardContainer) {
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .interactiveLiquidGlass(
-                    shape = RoundedCornerShape(24.dp),
-                    elevation = 3.dp
-                )
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            tonalElevation = 1.dp
         ) {
             content()
         }

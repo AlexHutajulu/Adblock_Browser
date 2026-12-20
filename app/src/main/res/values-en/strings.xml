@@ -90,8 +90,6 @@
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="settings_liquid_glass_title">Liquid Glass Effect</string>
-    <string name="settings_liquid_glass_summary">Translucent blur &amp; sheen on top and bottom bars</string>
     <string name="pref_force_dark_title">Force Dark Mode on Web Pages</string>
     <string name="pref_force_dark_summary">Automatically render websites in dark mode</string>
     <string name="pref_display_mode_title">Default Display Mode</string>
@@ -252,4 +250,17 @@
     <string name="quantum_rotate_failed_toast">Key rotation failed: %1$s</string>
     <string name="quantum_status_badge_verified">PASS (%1$dms)</string>
     <string name="quantum_status_badge_failed">FAIL</string>
+
+    <!-- 2026 Expressive Accent Color & Dynamic Color -->
+    <string name="pref_accent_color_title">Browser Accent Color</string>
+    <string name="pref_accent_color_summary">Choose a Material 3 Expressive color palette for bars, buttons, and Bento cards</string>
+    <string name="pref_dynamic_color_title">Dynamic Color (Material You)</string>
+    <string name="pref_dynamic_color_summary">Automatically adapt colors from your Android 12+ system wallpaper</string>
+    <string name="accent_preset_cobalt">Cobalt</string>
+    <string name="accent_preset_emerald">Emerald</string>
+    <string name="accent_preset_coral">Coral</string>
+    <string name="accent_preset_violet">Violet</string>
+    <string name="accent_preset_amber">Amber</string>
+    <string name="accent_preset_monochrome">Graphite</string>
+    <string name="accent_changed_toast">Accent color changed to %1$s</string>
 </resources>

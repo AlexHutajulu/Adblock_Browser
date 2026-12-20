@@ -90,8 +90,6 @@
     <string name="theme_system">Sistem</string>
     <string name="theme_light">Terang</string>
     <string name="theme_dark">Gelap</string>
-    <string name="settings_liquid_glass_title">Efek Liquid Glass</string>
-    <string name="settings_liquid_glass_summary">Efek blur &amp; kilau transparan pada bilah atas dan bawah</string>
     <string name="pref_force_dark_title">Paksa Mode Gelap di Halaman Web</string>
     <string name="pref_force_dark_summary">Membuat semua situs web tampil gelap secara otomatis</string>
     <string name="pref_display_mode_title">Mode Tampilan Default</string>
@@ -252,4 +250,17 @@
     <string name="quantum_rotate_failed_toast">Rotasi kunci gagal: %1$s</string>
     <string name="quantum_status_badge_verified">LULUS (%1$dms)</string>
     <string name="quantum_status_badge_failed">GAGAL</string>
+
+    <!-- 2026 Expressive Accent Color & Dynamic Color -->
+    <string name="pref_accent_color_title">Warna Aksen Browser</string>
+    <string name="pref_accent_color_summary">Pilih palet warna Material 3 Expressive untuk bilah, tombol, dan kartu Bento</string>
+    <string name="pref_dynamic_color_title">Warna Dinamis (Material You)</string>
+    <string name="pref_dynamic_color_summary">Sesuaikan palet otomatis dengan wallpaper perangkat Android 12+</string>
+    <string name="accent_preset_cobalt">Cobalt</string>
+    <string name="accent_preset_emerald">Emerald</string>
+    <string name="accent_preset_coral">Coral</string>
+    <string name="accent_preset_violet">Violet</string>
+    <string name="accent_preset_amber">Amber</string>
+    <string name="accent_preset_monochrome">Graphite</string>
+    <string name="accent_changed_toast">Warna aksen diubah ke %1$s</string>
 </resources>

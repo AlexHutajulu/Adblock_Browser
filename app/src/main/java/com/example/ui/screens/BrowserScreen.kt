@@ -59,10 +59,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import com.example.R
@@ -832,8 +834,7 @@ fun BrowserScreen(
                                     .fillMaxWidth()
                                     .windowInsetsPadding(WindowInsets.navigationBars)
                                     .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    .interactiveLiquidGlass(
-                                        isDark = isAppInDarkTheme(),
+                                    .browserSurface(
                                         isIncognito = isIncognito,
                                         shape = RoundedCornerShape(28.dp),
                                         elevation = 0.dp
@@ -1009,11 +1010,9 @@ fun ChromeFindInPageBar(
     }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .interactiveLiquidGlass(shape = RoundedCornerShape(0.dp), elevation = 2.dp),
-        color = Color.Transparent,
-        tonalElevation = 0.dp
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 2.dp
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val isFloatingWindow = maxHeight < 560.dp || maxWidth < 360.dp
@@ -1109,6 +1108,7 @@ private fun ChromeMobileBottomBar(
     adBlockEnabled: Boolean
 ) {
     val isDark = isAppInDarkTheme()
+    val haptic = LocalHapticFeedback.current
     val iconTint = if (isIncognito) ChromeIncognitoText else MaterialTheme.colorScheme.onSurface
     val accentTint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary
     val canBack = activeTab.canGoBack || (activeTab.url.isNotBlank() && activeTab.url != "about:blank")
@@ -1119,26 +1119,26 @@ private fun ChromeMobileBottomBar(
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         val isCompactWidth = maxWidth < 360.dp
-        val btnSize = if (isCompactWidth) 44.dp else 46.dp
-        val orbSize = if (isCompactWidth) 46.dp else 50.dp
-        val barHeight = if (isCompactWidth) 58.dp else 60.dp
+        val barHeight = if (isCompactWidth) 62.dp else 66.dp
 
-        Box(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (isCompactWidth) 8.dp else 12.dp, vertical = 6.dp)
-                .interactiveLiquidGlass(
-                    isDark = isDark,
-                    isIncognito = isIncognito,
-                    shape = RoundedCornerShape(28.dp),
-                    elevation = 10.dp
-                )
+                .padding(horizontal = if (isCompactWidth) 10.dp else 14.dp, vertical = 8.dp)
                 .animateContentSize(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMediumLow
                     )
-                )
+                ),
+            shape = RoundedCornerShape(30.dp),
+            color = if (isIncognito) ChromeIncognitoSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isIncognito) ChromeIncognitoAccent.copy(alpha = 0.28f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            ),
+            shadowElevation = 6.dp
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 AnimatedVisibility(
@@ -1156,9 +1156,9 @@ private fun ChromeMobileBottomBar(
                             onOpenSecurityShield = onOpenSecurityShield
                         )
                         HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = if (isIncognito || isDark) Color.White.copy(alpha = 0.14f)
-                            else Color.Black.copy(alpha = 0.08f)
+                            thickness = 0.75.dp,
+                            color = if (isIncognito || isDark) Color.White.copy(alpha = 0.12f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                         )
                     }
                 }
@@ -1167,87 +1167,84 @@ private fun ChromeMobileBottomBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(barHeight)
-                        .padding(horizontal = if (isCompactWidth) 4.dp else 8.dp),
+                        .padding(horizontal = if (isCompactWidth) 6.dp else 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = onBack,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onBack()
+                        },
                         enabled = canBack,
-                        modifier = Modifier
-                            .size(btnSize)
-                            .testTag("mobile_back_button")
+                        modifier = Modifier.testTag("mobile_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
                             tint = if (canBack) iconTint else iconTint.copy(alpha = 0.30f),
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
 
                     IconButton(
-                        onClick = onForward,
-                        enabled = activeTab.canGoForward,
-                        modifier = Modifier.size(btnSize)
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onForward()
+                        },
+                        enabled = activeTab.canGoForward
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                             contentDescription = "Forward",
                             tint = if (activeTab.canGoForward) iconTint else iconTint.copy(alpha = 0.30f),
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
 
-                    val newTabInteraction = remember { MutableInteractionSource() }
-                    Box(
+                    // 2026 M3 Expressive Primary Squircle Action Button
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onNewTab()
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
+                        shadowElevation = 3.dp,
                         modifier = Modifier
-                            .size(orbSize)
-                            .interactiveLiquidGlass(
-                                isActive = true,
-                                interactionSource = newTabInteraction,
-                                shape = CircleShape,
-                                isDark = isDark,
-                                isIncognito = isIncognito,
-                                elevation = 4.dp
-                            )
-                            .clickable(
-                                interactionSource = newTabInteraction,
-                                indication = ripple(bounded = true),
-                                onClick = onNewTab
-                            )
-                            .testTag("mobile_new_tab_orb"),
-                        contentAlignment = Alignment.Center
+                            .size(width = if (isCompactWidth) 52.dp else 58.dp, height = 46.dp)
+                            .testTag("mobile_new_tab_orb")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "New Tab",
-                            tint = if (isIncognito || isDark) Color.White else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(23.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "New Tab",
+                                tint = if (isIncognito) ChromeIncognitoBg else MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
 
                     val shortcutInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
-                            .size(btnSize)
-                            .then(
-                                if (shortcutBarVisible) {
-                                    Modifier.interactiveLiquidGlass(
-                                        isActive = true,
-                                        interactionSource = shortcutInteraction,
-                                        shape = CircleShape,
-                                        isDark = isDark,
-                                        isIncognito = isIncognito,
-                                        elevation = 2.dp
-                                    )
-                                } else Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(
+                                when {
+                                    shortcutBarVisible && isIncognito -> ChromeIncognitoAccentContainer
+                                    shortcutBarVisible -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> Color.Transparent
+                                }
                             )
-                            .clip(CircleShape)
                             .clickable(
                                 interactionSource = shortcutInteraction,
                                 indication = ripple(bounded = true),
-                                onClick = { viewModel.setShortcutBarVisible(!shortcutBarVisible) }
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setShortcutBarVisible(!shortcutBarVisible)
+                                }
                             )
                             .testTag("mobile_toggle_shortcut_bar"),
                         contentAlignment = Alignment.Center
@@ -1255,29 +1252,40 @@ private fun ChromeMobileBottomBar(
                         Icon(
                             imageVector = if (shortcutBarVisible) Icons.Filled.Bolt else Icons.Outlined.Bolt,
                             contentDescription = "Pintasan & JS",
-                            tint = if (shortcutBarVisible) accentTint else iconTint,
-                            modifier = Modifier.size(20.dp)
+                            tint = when {
+                                shortcutBarVisible && isIncognito -> ChromeIncognitoAccent
+                                shortcutBarVisible -> MaterialTheme.colorScheme.onPrimaryContainer
+                                else -> iconTint
+                            },
+                            modifier = Modifier.size(21.dp)
                         )
                     }
 
                     ChromeTabCountButton(
                         count = tabsCount,
                         isIncognito = isIncognito,
-                        onClick = onOpenTabs,
-                        modifier = Modifier.size(btnSize)
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenTabs()
+                        }
                     )
 
                     IconButton(
-                        onClick = onOpenShield,
-                        modifier = Modifier.size(btnSize)
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenShield()
+                        }
                     ) {
                         BadgedBox(
                             badge = {
                                 if (adBlockEnabled && pageBlockedCount > 0) {
-                                    Badge {
+                                    Badge(
+                                        containerColor = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
+                                        contentColor = if (isIncognito) ChromeIncognitoBg else MaterialTheme.colorScheme.onPrimary
+                                    ) {
                                         Text(
                                             text = if (pageBlockedCount > 99) "99+" else pageBlockedCount.toString(),
-                                            fontSize = 9.sp
+                                            style = MonoBadgeTextStyle.copy(fontSize = 9.sp)
                                         )
                                     }
                                 }
@@ -1287,7 +1295,7 @@ private fun ChromeMobileBottomBar(
                                 imageVector = if (adBlockEnabled) Icons.Filled.Shield else Icons.Outlined.Shield,
                                 contentDescription = "AdShield",
                                 tint = if (adBlockEnabled) accentTint else iconTint.copy(alpha = 0.65f),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
@@ -1312,35 +1320,25 @@ fun ChromeTabCountButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val tint = if (isIncognito) Color.White else if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val badgeBg = if (isIncognito) ChromeIncognitoAccentContainer else MaterialTheme.colorScheme.surfaceContainerHighest
+    val badgeBorder = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+    val badgeText = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.onSurface
     IconButton(
         onClick = onClick,
-        modifier = modifier.size(48.dp)
+        modifier = modifier
     ) {
         Box(
             modifier = Modifier
-                .size(24.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(
-                    if (isIncognito || isDark) Color.White.copy(alpha = 0.15f)
-                    else Color.White.copy(alpha = 0.45f)
-                )
-                .border(
-                    1.2.dp,
-                    if (isIncognito || isDark) Color.White.copy(alpha = 0.65f)
-                    else Color.White.copy(alpha = 0.85f),
-                    RoundedCornerShape(7.dp)
-                ),
+                .size(25.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(badgeBg)
+                .border(1.6.dp, badgeBorder, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = if (count > 99) ":D" else count.toString(),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp
-                ),
-                color = tint
+                style = MonoBadgeTextStyle.copy(fontSize = 11.sp),
+                color = badgeText
             )
         }
     }
@@ -1395,18 +1393,14 @@ fun TabletHorizontalTabBar(
                         if (isActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                     }
 
-                    val isTabDark = isAppInDarkTheme() || isIncognito
                     Surface(
                         modifier = Modifier
                             .widthIn(min = if (isCompactWidth) 112.dp else 130.dp, max = if (isCompactWidth) 176.dp else 220.dp)
                             .fillMaxHeight()
-                            .then(
-                                if (isActive) Modifier.liquidGlass(isActive = true, cornerRadius = 100.dp, isDark = isTabDark)
-                                else Modifier
-                            )
                             .clickable { viewModel.selectTab(tab.id) },
-                        shape = if (isActive) RoundedCornerShape(100.dp) else RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-                        color = if (isActive) Color.Transparent else tabColor
+                        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                        color = tabColor,
+                        border = if (isActive) BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)) else null
                     ) {
                         Row(
                             modifier = Modifier
@@ -1599,15 +1593,12 @@ fun TabletOrMobileToolbar(
                 ) {
                     if (isTablet) {
                         val canNavigateBack = activeTab.canGoBack || (activeTab.url.isNotBlank() && activeTab.url != "about:blank")
-                        val navCapsuleInteraction = remember { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
-                                .interactiveLiquidGlass(
-                                    interactionSource = navCapsuleInteraction,
+                                .browserSurface(
                                     shape = RoundedCornerShape(22.dp),
-                                    isDark = isDark,
                                     isIncognito = isIncognito,
-                                    elevation = 3.dp
+                                    elevation = 1.dp
                                 )
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1655,12 +1646,10 @@ fun TabletOrMobileToolbar(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .interactiveLiquidGlass(
-                                interactionSource = homeInteraction,
+                            .browserSurface(
                                 shape = CircleShape,
-                                isDark = isDark,
                                 isIncognito = isIncognito,
-                                elevation = 3.dp
+                                elevation = 1.dp
                             )
                             .clickable(
                                 interactionSource = homeInteraction,
@@ -1681,41 +1670,48 @@ fun TabletOrMobileToolbar(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
+                    val omniboxBorderColor by animateColorAsState(
+                        targetValue = when {
+                            isOmniboxFocused && isIncognito -> ChromeIncognitoAccent
+                            isOmniboxFocused -> MaterialTheme.colorScheme.primary
+                            isIncognito -> ChromeIncognitoAccent.copy(alpha = 0.28f)
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
+                        },
+                        label = "omnibox_border"
+                    )
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
-                            .interactiveLiquidGlass(
-                                isActive = isOmniboxFocused,
-                                shape = RoundedCornerShape(24.dp),
-                                isDark = isDark,
-                                isIncognito = isIncognito,
-                                elevation = 4.dp
-                            )
-                            .then(
-                                if (isOmniboxFocused) {
-                                    Modifier.border(
-                                        1.5.dp,
-                                        if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
-                                        RoundedCornerShape(24.dp)
-                                    )
-                                } else Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(AdBlockRadius.pill))
+                            .background(omniboxBg)
+                            .border(
+                                width = if (isOmniboxFocused) 2.dp else 1.dp,
+                                color = omniboxBorderColor,
+                                shape = RoundedCornerShape(AdBlockRadius.pill)
                             )
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val isHttps = activeTab.url.startsWith("https://", ignoreCase = true)
                         IconButton(
                             onClick = onShowSecurityDashboard,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
                                 imageVector = when {
                                     activeTab.url.isBlank() || activeTab.url == "about:blank" -> Icons.Default.Search
                                     isUrlInsecure -> Icons.Outlined.Warning
+                                    isHttps -> Icons.Outlined.Lock
                                     else -> Icons.Outlined.Tune
                                 },
                                 contentDescription = "Info Situs & Keamanan",
-                                tint = if (isUrlInsecure && activeTab.url.isNotBlank()) MaterialTheme.colorScheme.error else subTint,
+                                tint = when {
+                                    isUrlInsecure && activeTab.url.isNotBlank() -> MaterialTheme.colorScheme.error
+                                    isHttps && !isIncognito -> MaterialTheme.colorScheme.secondary
+                                    isHttps && isIncognito -> ChromeIncognitoAccent
+                                    else -> subTint
+                                },
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -1741,8 +1737,8 @@ fun TabletOrMobileToolbar(
                                 value = addressInput,
                                 onValueChange = onAddressValueChange,
                                 singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 14.sp,
+                                textStyle = (if (addressInput.contains(".") && !addressInput.contains(" ")) MonoUrlTextStyle else MaterialTheme.typography.bodyMedium).copy(
+                                    fontSize = 13.5.sp,
                                     color = contentTint
                                 ),
                                 keyboardOptions = KeyboardOptions(
@@ -1815,13 +1811,11 @@ fun TabletOrMobileToolbar(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .interactiveLiquidGlass(
+                            .browserSurface(
                                 isActive = enabledExtCount > 0,
-                                interactionSource = extInteraction,
                                 shape = CircleShape,
-                                isDark = isDark,
                                 isIncognito = isIncognito,
-                                elevation = 3.dp
+                                elevation = 1.dp
                             )
                             .clickable(
                                 interactionSource = extInteraction,
@@ -1852,17 +1846,15 @@ fun TabletOrMobileToolbar(
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .interactiveLiquidGlass(
+                                .browserSurface(
                                     isActive = adBlockEnabledState,
-                                    interactionSource = shieldInteraction,
                                     shape = CircleShape,
-                                    isDark = isDark,
                                     isIncognito = isIncognito,
-                                    elevation = 3.dp
+                                    elevation = 1.dp
                                 )
                                 .clickable(
                                     interactionSource = shieldInteraction,
-                                    indication = null,
+                                    indication = ripple(bounded = true),
                                     onClick = onShowShield
                                 ),
                             contentAlignment = Alignment.Center
@@ -1888,17 +1880,15 @@ fun TabletOrMobileToolbar(
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .interactiveLiquidGlass(
+                                .browserSurface(
                                     isActive = showBookmarks,
-                                    interactionSource = bmarkInteraction,
                                     shape = CircleShape,
-                                    isDark = isDark,
                                     isIncognito = isIncognito,
-                                    elevation = 3.dp
+                                    elevation = 1.dp
                                 )
                                 .clickable(
                                     interactionSource = bmarkInteraction,
-                                    indication = null,
+                                    indication = ripple(bounded = true),
                                     onClick = onToggleBookmarksSidebar
                                 ),
                             contentAlignment = Alignment.Center
@@ -1927,17 +1917,15 @@ fun TabletOrMobileToolbar(
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .interactiveLiquidGlass(
+                                .browserSurface(
                                     isActive = showOverflowMenu,
-                                    interactionSource = menuBtnInteraction,
                                     shape = CircleShape,
-                                    isDark = isDark,
                                     isIncognito = isIncognito,
-                                    elevation = 3.dp
+                                    elevation = 1.dp
                                 )
                                 .clickable(
                                     interactionSource = menuBtnInteraction,
-                                    indication = null
+                                    indication = ripple(bounded = true)
                                 ) { showOverflowMenu = true },
                             contentAlignment = Alignment.Center
                         ) {
@@ -3120,15 +3108,16 @@ fun MobileTabsDialog(
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 160.dp, max = 198.dp)
-                                        .clip(RoundedCornerShape(18.dp))
+                                        .heightIn(min = 168.dp, max = 208.dp)
+                                        .clip(RoundedCornerShape(AdBlockRadius.lg))
                                         .clickable {
                                             viewModel.selectTab(tab.id)
                                             viewModel.setTabsDialogVisible(false)
                                         },
-                                    shape = RoundedCornerShape(18.dp),
+                                    shape = RoundedCornerShape(AdBlockRadius.lg),
                                     color = cardColor,
-                                    border = borderStroke
+                                    border = borderStroke,
+                                    shadowElevation = if (isActive) 3.dp else 0.dp
                                 ) {
                                     Column(modifier = Modifier.fillMaxSize()) {
                                         Row(
@@ -3139,10 +3128,10 @@ fun MobileTabsDialog(
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(20.dp)
-                                                    .clip(CircleShape)
+                                                    .size(22.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
                                                     .background(
-                                                        if (showIncognitoTabs) ChromeIncognitoOmnibox
+                                                        if (showIncognitoTabs) ChromeIncognitoAccentContainer
                                                         else MaterialTheme.colorScheme.primaryContainer
                                                     ),
                                                 contentAlignment = Alignment.Center
@@ -3152,7 +3141,7 @@ fun MobileTabsDialog(
                                                         imageVector = Icons.Default.VisibilityOff,
                                                         contentDescription = null,
                                                         tint = ChromeIncognitoAccent,
-                                                        modifier = Modifier.size(12.dp)
+                                                        modifier = Modifier.size(13.dp)
                                                     )
                                                 } else {
                                                     com.example.manager.SiteIcon(host = tab.url, sizeDp = 14)
@@ -3162,8 +3151,9 @@ fun MobileTabsDialog(
                                             Text(
                                                 text = tab.title.ifBlank { "Tab Baru" },
                                                 style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 12.sp
+                                                    fontFamily = SpaceGroteskFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.5.sp
                                                 ),
                                                 color = textPrimary,
                                                 maxLines = 1,
@@ -3172,7 +3162,7 @@ fun MobileTabsDialog(
                                             )
                                             IconButton(
                                                 onClick = { viewModel.removeTab(tab.id) },
-                                                modifier = Modifier.size(32.dp)
+                                                modifier = Modifier.minimumInteractiveComponentSize().size(32.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Close,
@@ -3188,7 +3178,7 @@ fun MobileTabsDialog(
                                                 .fillMaxWidth()
                                                 .weight(1f)
                                                 .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(16.dp),
                                             color = previewBg
                                         ) {
                                             Column(
@@ -3200,18 +3190,21 @@ fun MobileTabsDialog(
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(40.dp)
-                                                        .clip(CircleShape)
+                                                        .size(44.dp)
+                                                        .clip(RoundedCornerShape(14.dp))
                                                         .background(
-                                                            if (showIncognitoTabs) ChromeIncognitoOmnibox
+                                                            if (showIncognitoTabs) ChromeIncognitoAccentContainer
                                                             else MaterialTheme.colorScheme.surfaceContainerLow
                                                         ),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     if (tab.isPrivate) {
                                                         Text(
-                                                            text = domainHost.firstOrNull()?.uppercase() ?: "G",
-                                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                            text = domainHost.firstOrNull()?.uppercase() ?: "P",
+                                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                                fontFamily = SpaceGroteskFontFamily,
+                                                                fontWeight = FontWeight.Bold
+                                                            ),
                                                             color = ChromeIncognitoAccent
                                                         )
                                                     } else {
@@ -3221,7 +3214,7 @@ fun MobileTabsDialog(
                                                 Spacer(modifier = Modifier.height(8.dp))
                                                 Text(
                                                     text = if (domainHost.isNotBlank()) domainHost else "Tab Baru",
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                                     color = textPrimary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -3229,7 +3222,7 @@ fun MobileTabsDialog(
                                                 Spacer(modifier = Modifier.height(2.dp))
                                                 Text(
                                                     text = if (tab.url.isBlank() || tab.url == "about:blank") "alex://newtab" else tab.url,
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                                    style = MonoUrlTextStyle.copy(fontSize = 10.5.sp),
                                                     color = textSecondary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -4172,8 +4165,7 @@ fun DesktopBrowserLayout(
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .interactiveLiquidGlass(
-                        isDark = isAppInDarkTheme(),
+                    .browserSurface(
                         isIncognito = activeTab.isPrivate,
                         shape = RoundedCornerShape(28.dp),
                         elevation = 0.dp
@@ -4274,16 +4266,15 @@ fun DesktopTabBar(
             Box(
                 modifier = Modifier
                     .padding(bottom = 3.dp, end = 4.dp)
-                    .interactiveLiquidGlass(
+                    .browserSurface(
                         shape = RoundedCornerShape(10.dp),
                         isActive = isSidebarOpen,
                         isIncognito = isIncognito,
-                        elevation = 2.dp,
-                        interactionSource = sidebarInteraction
+                        elevation = 0.dp
                     )
                     .clickable(
                         interactionSource = sidebarInteraction,
-                        indication = null,
+                        indication = ripple(bounded = true),
                         onClick = { onToggleSidebar() }
                     )
                     .testTag("desktop_sidebar_toggle")
@@ -4343,12 +4334,11 @@ fun DesktopTabBar(
                         .padding(bottom = 2.dp)
                         .widthIn(min = 128.dp, max = 216.dp)
                         .fillMaxHeight()
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = tabShape,
                             isActive = isActive,
                             isIncognito = isIncognito || tab.isPrivate,
-                            elevation = if (isActive) 3.dp else 1.5.dp,
-                            interactionSource = tabInteraction
+                            elevation = 0.dp
                         )
                         .clip(tabShape)
                         .clickable(
@@ -4449,11 +4439,10 @@ fun DesktopTabBar(
                 modifier = Modifier
                     .padding(bottom = 2.dp)
                     .size(34.dp)
-                    .interactiveLiquidGlass(
+                    .browserSurface(
                         shape = CircleShape,
                         isIncognito = isIncognito,
-                        elevation = 2.dp,
-                        interactionSource = addTabInteraction
+                        elevation = 0.dp
                     )
                     .testTag("desktop_new_tab_button")
             ) {
@@ -4472,12 +4461,11 @@ fun DesktopTabBar(
                 modifier = Modifier
                     .padding(bottom = 2.dp)
                     .size(34.dp)
-                    .interactiveLiquidGlass(
+                    .browserSurface(
                         shape = CircleShape,
                         isActive = isIncognito,
                         isIncognito = isIncognito,
-                        elevation = 2.dp,
-                        interactionSource = addIncognitoInteraction
+                        elevation = 0.dp
                     )
             ) {
                 Icon(
@@ -4548,14 +4536,12 @@ fun DesktopToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (isMobileDesktop) 4.dp else 6.dp)
             ) {
-                val leftCapsuleInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = RoundedCornerShape(20.dp),
                             isIncognito = isIncognito,
-                            elevation = 3.dp,
-                            interactionSource = leftCapsuleInteraction
+                            elevation = 1.dp
                         )
                         .animateContentSize(
                             animationSpec = spring(
@@ -4624,16 +4610,14 @@ fun DesktopToolbar(
                     }
                 }
 
-                val desktopOmniboxInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .height(42.dp)
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = RoundedCornerShape(21.dp),
                             isIncognito = isIncognito,
-                            elevation = 3.dp,
-                            interactionSource = desktopOmniboxInteraction
+                            elevation = 1.dp
                         )
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -4735,14 +4719,12 @@ fun DesktopToolbar(
                     }
                 }
 
-                val rightCapsuleInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = RoundedCornerShape(20.dp),
                             isIncognito = isIncognito,
-                            elevation = 3.dp,
-                            interactionSource = rightCapsuleInteraction
+                            elevation = 1.dp
                         )
                         .animateContentSize(
                             animationSpec = spring(
@@ -4862,10 +4844,10 @@ fun DesktopToolbar(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        .interactiveLiquidGlass(
+                                        .browserSurface(
                                             shape = RoundedCornerShape(14.dp),
                                             isIncognito = isIncognito,
-                                            elevation = 2.dp
+                                            elevation = 0.dp
                                         )
                                 ) {
                                     Column(
@@ -4909,7 +4891,7 @@ fun DesktopToolbar(
                                                 }
                                             }
                                         }
-                                        LiquidGlassSlider(
+                                        Slider(
                                             value = desktopZoomScale.toFloat(),
                                             onValueChange = { viewModel.setDesktopZoomScale(it.toInt()) },
                                             valueRange = 50f..200f,
@@ -5070,8 +5052,6 @@ fun DesktopBookmarkBar(
     val contentTint = if (isIncognito) ChromeIncognitoText else MaterialTheme.colorScheme.onSurface
     val accentTint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary
     val isZapperActive by viewModel.isElementZapperActive.collectAsState()
-    val barCapsuleInteraction = remember { MutableInteractionSource() }
-
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = barBg
@@ -5080,11 +5060,10 @@ fun DesktopBookmarkBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 3.dp)
-                .interactiveLiquidGlass(
+                .browserSurface(
                     shape = RoundedCornerShape(18.dp),
                     isIncognito = isIncognito,
-                    elevation = 2.5.dp,
-                    interactionSource = barCapsuleInteraction
+                    elevation = 0.dp
                 )
         ) {
             Row(
@@ -5100,12 +5079,11 @@ fun DesktopBookmarkBar(
                 Row(
                     modifier = Modifier
                         .height(28.dp)
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = RoundedCornerShape(999.dp),
                             isActive = isSidebarOpen,
                             isIncognito = isIncognito,
-                            elevation = 2.dp,
-                            interactionSource = panelPillInteraction
+                            elevation = 0.dp
                         )
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(
@@ -5136,12 +5114,11 @@ fun DesktopBookmarkBar(
                 Row(
                     modifier = Modifier
                         .height(28.dp)
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = RoundedCornerShape(999.dp),
                             isActive = isExtHubOpen,
                             isIncognito = isIncognito,
-                            elevation = 2.dp,
-                            interactionSource = extPillInteraction
+                            elevation = 0.dp
                         )
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(
@@ -5174,12 +5151,11 @@ fun DesktopBookmarkBar(
                 Row(
                     modifier = Modifier
                         .height(28.dp)
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = RoundedCornerShape(999.dp),
                             isActive = isDolbyActive,
                             isIncognito = isIncognito,
-                            elevation = 2.dp,
-                            interactionSource = dolbyPillInteraction
+                            elevation = 0.dp
                         )
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(
@@ -5214,12 +5190,11 @@ fun DesktopBookmarkBar(
                 Row(
                     modifier = Modifier
                         .height(28.dp)
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = RoundedCornerShape(999.dp),
                             isActive = isZapperActive,
                             isIncognito = isIncognito,
-                            elevation = 2.dp,
-                            interactionSource = zapperPillInteraction
+                            elevation = 0.dp
                         )
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(
@@ -5252,11 +5227,10 @@ fun DesktopBookmarkBar(
                     Row(
                         modifier = Modifier
                             .height(28.dp)
-                            .interactiveLiquidGlass(
+                            .browserSurface(
                                 shape = RoundedCornerShape(999.dp),
                                 isIncognito = isIncognito,
-                                elevation = 1.5.dp,
-                                interactionSource = linkInteraction
+                                elevation = 0.dp
                             )
                             .clip(RoundedCornerShape(999.dp))
                             .combinedClickable(
@@ -5283,11 +5257,10 @@ fun DesktopBookmarkBar(
                 Row(
                     modifier = Modifier
                         .size(28.dp)
-                        .interactiveLiquidGlass(
+                        .browserSurface(
                             shape = CircleShape,
                             isIncognito = isIncognito,
-                            elevation = 2.dp,
-                            interactionSource = addQuickLinkInteraction
+                            elevation = 0.dp
                         )
                         .clip(CircleShape)
                         .clickable(
@@ -5314,11 +5287,10 @@ fun DesktopBookmarkBar(
                         Row(
                             modifier = Modifier
                                 .height(28.dp)
-                                .interactiveLiquidGlass(
+                                .browserSurface(
                                     shape = RoundedCornerShape(999.dp),
                                     isIncognito = isIncognito,
-                                    elevation = 1.5.dp,
-                                    interactionSource = bmarkInteraction
+                                    elevation = 0.dp
                                 )
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable(
@@ -5445,7 +5417,7 @@ fun DesktopBookmarkBar(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(stringResource(R.string.quick_link_show_in_bar))
-                        LiquidGlassSwitch(
+                        Switch(
                             checked = enabledState,
                             onCheckedChange = { enabledState = it }
                         )
@@ -5549,15 +5521,11 @@ fun WebGuardShieldDialog(
                 modifier = Modifier
                     .widthIn(max = 460.dp)
                     .fillMaxWidth()
-                    .interactiveLiquidGlass(
-                        shape = RoundedCornerShape(24.dp),
-                        isIncognito = activeTab.isPrivate,
-                        elevation = 8.dp
-                    )
                     .clickable(enabled = false) {},
                 shape = RoundedCornerShape(24.dp),
-                color = Color.Transparent,
-                tonalElevation = 0.dp
+                color = if (activeTab.isPrivate) ChromeIncognitoSurface else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                shadowElevation = 6.dp
             ) {
                 Column(
                     modifier = Modifier
@@ -5572,26 +5540,36 @@ fun WebGuardShieldDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Chrome AdShield",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    text = "Perisai AdShield",
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                                 Text(
-                                    text = if (host.isNotEmpty()) host else "Global Protection",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    text = if (host.isNotEmpty()) host else "Perlindungan Global",
+                                    style = MonoUrlTextStyle.copy(fontSize = 12.sp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onDismiss) {
                             Icon(Icons.Default.Close, contentDescription = "Close")
                         }
                     }
@@ -5715,7 +5693,7 @@ fun WebGuardShieldDialog(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            LiquidGlassSwitch(
+                            Switch(
                                 checked = openPopupsInNewTab,
                                 onCheckedChange = { viewModel.setOpenPopupsInNewTab(it) }
                             )
@@ -5744,7 +5722,7 @@ fun WebGuardShieldDialog(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            LiquidGlassSwitch(
+                            Switch(
                                 checked = !isSiteWhitelisted,
                                 onCheckedChange = { enableAdBlock ->
                                     if (host.isNotEmpty()) {
@@ -5966,24 +5944,32 @@ private fun ChromeStatTile(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 10.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
             )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -6030,15 +6016,11 @@ fun SecurityDashboardDialog(
                 modifier = Modifier
                     .widthIn(max = 460.dp)
                     .fillMaxWidth()
-                    .interactiveLiquidGlass(
-                        shape = RoundedCornerShape(24.dp),
-                        isIncognito = currentTab?.isPrivate == true,
-                        elevation = 8.dp
-                    )
                     .clickable(enabled = false) {},
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Transparent,
-                tonalElevation = 0.dp
+                shape = RoundedCornerShape(AdBlockRadius.xl),
+                color = if (currentTab?.isPrivate == true) ChromeIncognitoSurface else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                shadowElevation = 6.dp
             ) {
                 Column(
                     modifier = Modifier
@@ -6052,22 +6034,49 @@ fun SecurityDashboardDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Page Info",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            if (!currentTab?.url.isNullOrBlank()) {
-                                Text(
-                                    text = currentTab?.url ?: "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        if (isUrlInsecure) MaterialTheme.colorScheme.errorContainer
+                                        else MaterialTheme.colorScheme.secondaryContainer
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isUrlInsecure) Icons.Outlined.Warning else Icons.Outlined.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = if (isUrlInsecure) MaterialTheme.colorScheme.onErrorContainer
+                                    else MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Info & Keamanan Halaman",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                                if (!currentTab?.url.isNullOrBlank()) {
+                                    Text(
+                                        text = currentTab?.url ?: "",
+                                        style = MonoUrlTextStyle.copy(fontSize = 11.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onDismiss) {
                             Icon(Icons.Default.Close, contentDescription = "Close")
                         }
                     }
@@ -6150,15 +6159,10 @@ fun SecurityDashboardDialog(
                         }
 
                         Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .interactiveLiquidGlass(
-                                    shape = RoundedCornerShape(16.dp),
-                                    isIncognito = currentTab?.isPrivate == true,
-                                    elevation = 2.dp
-                                ),
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
-                            color = Color.Transparent
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -6179,11 +6183,11 @@ fun SecurityDashboardDialog(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .interactiveLiquidGlass(
+                                            .browserSurface(
                                                 isActive = isModeSelected,
                                                 shape = RoundedCornerShape(12.dp),
                                                 isIncognito = currentTab?.isPrivate == true,
-                                                elevation = 1.dp
+                                                elevation = 0.dp
                                             )
                                             .clickable { viewModel.setPrivacyShieldMode(modeOption) }
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -6197,15 +6201,9 @@ fun SecurityDashboardDialog(
                                             ),
                                             color = if (isModeSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                         )
-                                        LiquidGlassRadioButton(
+                                        RadioButton(
                                             selected = isModeSelected,
-                                            onClick = { viewModel.setPrivacyShieldMode(modeOption) },
-                                            modifier = Modifier.interactiveLiquidGlass(
-                                                isActive = isModeSelected,
-                                                shape = CircleShape,
-                                                isIncognito = currentTab?.isPrivate == true,
-                                                elevation = 2.dp
-                                            )
+                                            onClick = { viewModel.setPrivacyShieldMode(modeOption) }
                                         )
                                     }
                                 }
@@ -6227,7 +6225,7 @@ fun SecurityDashboardDialog(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                LiquidGlassRangeSlider(
+                                RangeSlider(
                                     value = shieldSensitivityRange,
                                     onValueChange = { range ->
                                         shieldSensitivityRange = range
@@ -6236,25 +6234,16 @@ fun SecurityDashboardDialog(
                                     },
                                     valueRange = 50f..200f,
                                     steps = 5,
-                                    modifier = Modifier.interactiveLiquidGlass(
-                                        shape = RoundedCornerShape(100.dp),
-                                        isIncognito = currentTab?.isPrivate == true,
-                                        elevation = 1.dp
-                                    )
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
 
                         Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .interactiveLiquidGlass(
-                                    shape = RoundedCornerShape(16.dp),
-                                    isIncognito = currentTab?.isPrivate == true,
-                                    elevation = 2.dp
-                                ),
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
-                            color = Color.Transparent
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -6276,15 +6265,9 @@ fun SecurityDashboardDialog(
                                         Text(stringResource(R.string.security_https_only_title), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                                         Text(stringResource(R.string.security_https_only_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    LiquidGlassSwitch(
+                                    Switch(
                                         checked = httpsOnly,
-                                        onCheckedChange = { viewModel.setHttpsOnlyMode(it) },
-                                        modifier = Modifier.interactiveLiquidGlass(
-                                            isActive = httpsOnly,
-                                            shape = CircleShape,
-                                            isIncognito = currentTab?.isPrivate == true,
-                                            elevation = 2.dp
-                                        )
+                                        onCheckedChange = { viewModel.setHttpsOnlyMode(it) }
                                     )
                                 }
                                 Row(
@@ -6296,15 +6279,9 @@ fun SecurityDashboardDialog(
                                         Text(stringResource(R.string.security_phishing_title), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                                         Text(stringResource(R.string.security_phishing_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    LiquidGlassSwitch(
+                                    Switch(
                                         checked = phishingGuard,
-                                        onCheckedChange = { viewModel.setPhishingProtectionEnabled(it) },
-                                        modifier = Modifier.interactiveLiquidGlass(
-                                            isActive = phishingGuard,
-                                            shape = CircleShape,
-                                            isIncognito = currentTab?.isPrivate == true,
-                                            elevation = 2.dp
-                                        )
+                                        onCheckedChange = { viewModel.setPhishingProtectionEnabled(it) }
                                     )
                                 }
                                 Row(
@@ -6316,15 +6293,9 @@ fun SecurityDashboardDialog(
                                         Text(stringResource(R.string.security_cam_mic_title), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                                         Text(stringResource(R.string.security_cam_mic_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    LiquidGlassSwitch(
+                                    Switch(
                                         checked = blockCamMic,
-                                        onCheckedChange = { viewModel.setBlockCameraMicStrict(it) },
-                                        modifier = Modifier.interactiveLiquidGlass(
-                                            isActive = blockCamMic,
-                                            shape = CircleShape,
-                                            isIncognito = currentTab?.isPrivate == true,
-                                            elevation = 2.dp
-                                        )
+                                        onCheckedChange = { viewModel.setBlockCameraMicStrict(it) }
                                     )
                                 }
                                 Row(
@@ -6336,18 +6307,12 @@ fun SecurityDashboardDialog(
                                         Text(stringResource(R.string.security_clipboard_title), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                                         Text(stringResource(R.string.security_clipboard_sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    LiquidGlassSwitch(
+                                    Switch(
                                         checked = blockClipboard && blockPopups,
                                         onCheckedChange = {
                                             viewModel.setBlockClipboardHijack(it)
                                             viewModel.setBlockHiddenPopups(it)
-                                        },
-                                        modifier = Modifier.interactiveLiquidGlass(
-                                            isActive = blockClipboard && blockPopups,
-                                            shape = CircleShape,
-                                            isIncognito = currentTab?.isPrivate == true,
-                                            elevation = 2.dp
-                                        )
+                                        }
                                     )
                                 }
                             }

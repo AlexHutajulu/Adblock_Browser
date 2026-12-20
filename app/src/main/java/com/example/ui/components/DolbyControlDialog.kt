@@ -56,9 +56,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.manager.DolbyAtmosProfile
 import com.example.manager.DolbyDeviceCapabilities
 import com.example.manager.DolbyVisionMode
-import com.example.ui.theme.LiquidGlassRadioButton
-import com.example.ui.theme.LiquidGlassSwitch
-import com.example.ui.theme.interactiveLiquidGlass
+import com.example.ui.theme.browserSurface
 import com.example.ui.theme.isAppInDarkTheme
 import com.example.ui.viewmodel.BrowserViewModel
 
@@ -259,10 +257,10 @@ fun DolbyHardwareDetectorCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .interactiveLiquidGlass(
+            .browserSurface(
                 isActive = false,
                 shape = RoundedCornerShape(20.dp),
-                elevation = 3.dp
+                elevation = 1.dp
             )
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -300,14 +298,13 @@ fun DolbyHardwareDetectorCard(
             Box(
                 modifier = Modifier
                     .height(34.dp)
-                    .interactiveLiquidGlass(
-                        interactionSource = rescanInteraction,
+                    .browserSurface(
                         shape = RoundedCornerShape(100.dp),
-                        elevation = 2.dp
+                        elevation = 0.dp
                     )
                     .clickable(
                         interactionSource = rescanInteraction,
-                        indication = null,
+                        indication = ripple(bounded = true),
                         onClick = onRescan
                     )
                     .padding(horizontal = 12.dp),
@@ -450,10 +447,10 @@ fun DolbyAtmosControlCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .interactiveLiquidGlass(
+            .browserSurface(
                 isActive = effectiveEnabled,
                 shape = RoundedCornerShape(22.dp),
-                elevation = 4.dp
+                elevation = 1.dp
             )
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -491,7 +488,7 @@ fun DolbyAtmosControlCard(
                     )
                 }
             }
-            LiquidGlassSwitch(
+            Switch(
                 checked = effectiveEnabled,
                 onCheckedChange = onToggle,
                 enabled = canEnable || enabled
@@ -515,22 +512,21 @@ fun DolbyAtmosControlCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .interactiveLiquidGlass(
+                            .browserSurface(
                                 isActive = isSelected,
-                                interactionSource = rowInteraction,
                                 shape = RoundedCornerShape(14.dp),
-                                elevation = if (isSelected) 3.dp else 1.dp
+                                elevation = 0.dp
                             )
                             .clickable(
                                 interactionSource = rowInteraction,
-                                indication = null,
+                                indication = ripple(bounded = true),
                                 enabled = canEnable
                             ) { onSelectProfile(profile) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        LiquidGlassRadioButton(
+                        RadioButton(
                             selected = isSelected,
                             onClick = { onSelectProfile(profile) },
                             enabled = canEnable
@@ -570,10 +566,10 @@ fun DolbyVisionControlCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .interactiveLiquidGlass(
+            .browserSurface(
                 isActive = effectiveEnabled,
                 shape = RoundedCornerShape(22.dp),
-                elevation = 4.dp
+                elevation = 1.dp
             )
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -611,7 +607,7 @@ fun DolbyVisionControlCard(
                     )
                 }
             }
-            LiquidGlassSwitch(
+            Switch(
                 checked = effectiveEnabled,
                 onCheckedChange = onToggle,
                 enabled = canEnable || enabled
@@ -635,22 +631,21 @@ fun DolbyVisionControlCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .interactiveLiquidGlass(
+                            .browserSurface(
                                 isActive = isSelected,
-                                interactionSource = rowInteraction,
                                 shape = RoundedCornerShape(14.dp),
-                                elevation = if (isSelected) 3.dp else 1.dp
+                                elevation = 0.dp
                             )
                             .clickable(
                                 interactionSource = rowInteraction,
-                                indication = null,
+                                indication = ripple(bounded = true),
                                 enabled = canEnable
                             ) { onSelectMode(mode) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        LiquidGlassRadioButton(
+                        RadioButton(
                             selected = isSelected,
                             onClick = { onSelectMode(mode) },
                             enabled = canEnable

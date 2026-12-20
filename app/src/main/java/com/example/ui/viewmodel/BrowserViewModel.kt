@@ -328,14 +328,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _appTheme = MutableStateFlow(settings.appTheme)
     val appTheme = _appTheme.asStateFlow()
 
+    private val _accentPreset = MutableStateFlow(settings.accentPreset)
+    val accentPreset = _accentPreset.asStateFlow()
+
+    private val _dynamicColorEnabled = MutableStateFlow(settings.dynamicColorEnabled)
+    val dynamicColorEnabled = _dynamicColorEnabled.asStateFlow()
+
     private val _appLanguage = MutableStateFlow(settings.appLanguage)
     val appLanguage = _appLanguage.asStateFlow()
 
     private val _forceWebPageDarkMode = MutableStateFlow(settings.forceWebPageDarkMode)
     val forceWebPageDarkMode = _forceWebPageDarkMode.asStateFlow()
-
-    private val _liquidGlassEnabled = MutableStateFlow(settings.liquidGlassEnabled)
-    val liquidGlassEnabled = _liquidGlassEnabled.asStateFlow()
 
     private val _dolbyDeviceCapabilities = MutableStateFlow(
         com.example.manager.DolbyMediaEngine.detectDeviceCapabilities(application)
@@ -1384,6 +1387,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _appTheme.value = theme
     }
 
+    fun setAccentPreset(preset: com.example.manager.AppAccentPreset) {
+        settings.accentPreset = preset
+        _accentPreset.value = preset
+    }
+
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        settings.dynamicColorEnabled = enabled
+        _dynamicColorEnabled.value = enabled
+    }
+
     fun setAppLanguage(language: com.example.manager.AppLanguage) {
         settings.appLanguage = language
         _appLanguage.value = language
@@ -1393,11 +1406,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setForceWebPageDarkMode(enabled: Boolean) {
         settings.forceWebPageDarkMode = enabled
         _forceWebPageDarkMode.value = enabled
-    }
-
-    fun setLiquidGlassEnabled(enabled: Boolean) {
-        settings.liquidGlassEnabled = enabled
-        _liquidGlassEnabled.value = enabled
     }
 
     fun setDolbyAtmosEnabled(enabled: Boolean): com.example.manager.DolbyActivationDecision {
@@ -1597,9 +1605,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         setTrackerBlockEnabled(true)
         setOpenPopupsInNewTab(true)
         setBackgroundPlaybackEnabled(true)
-        setLiquidGlassEnabled(false)
         setSearchEngine("Google")
         setTheme(AppTheme.SYSTEM)
+        setAccentPreset(com.example.manager.AppAccentPreset.COBALT)
+        setDynamicColorEnabled(false)
         setAppLanguage(com.example.manager.AppLanguage.INDONESIAN)
         settings.clearAdBlockExceptions()
         _adBlockDisabledDomains.value = emptySet()

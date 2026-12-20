@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.BuildConfig
 import com.example.manager.DisplayMode
-import com.example.ui.theme.interactiveLiquidGlass
+import com.example.ui.theme.ChromeIncognitoSurface
 import com.example.ui.viewmodel.BrowserTab
 import com.example.ui.viewmodel.BrowserViewModel
 import kotlin.math.roundToInt
@@ -246,17 +246,17 @@ fun CustomWebView(
                         IntOffset(0, pullDp)
                     }
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .interactiveLiquidGlass(
-                            shape = CircleShape,
-                            isActive = tab.isLoading,
-                            isIncognito = tab.isPrivate,
-                            elevation = 6.dp
-                        ),
-                    contentAlignment = Alignment.Center
+                androidx.compose.material3.Surface(
+                    modifier = Modifier.size(42.dp),
+                    shape = CircleShape,
+                    color = if (tab.isPrivate) ChromeIncognitoSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shadowElevation = 4.dp,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
                 ) {
+                    Box(contentAlignment = Alignment.Center) {
                     if (tab.isLoading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
@@ -270,6 +270,7 @@ fun CustomWebView(
                             strokeWidth = 2.5.dp,
                             color = MaterialTheme.colorScheme.primary
                         )
+                    }
                     }
                 }
             }
@@ -2166,9 +2167,9 @@ private fun desktopUserAgentFromDefault(context: android.content.Context): Strin
             .replace(" Mobile Safari/", " Safari/")
             .replace("Mobile ", "")
         if (desktop.contains("Chrome/") && desktop.contains("X11; Linux x86_64")) desktop
-        else "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        else "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
     } catch (_: Exception) {
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
     }
 }
 
