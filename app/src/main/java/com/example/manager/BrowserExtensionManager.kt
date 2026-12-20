@@ -46,7 +46,12 @@ data class BrowserExtension(
     val isPinnedToToolbar: Boolean = false,
     val allowInPrivate: Boolean = false,
     val sourceType: ExtensionSourceType = ExtensionSourceType.CUSTOM_CODE,
-    val sourceUrl: String = ""
+    val sourceUrl: String = "",
+    val chromeStoreId: String = "",
+    val manifestVersion: Int = 0,
+    val excludeMatches: List<String> = emptyList(),
+    val permissions: List<String> = emptyList(),
+    val popupHtml: String = ""
 )
 
 object BrowserExtensionManager {
@@ -568,6 +573,11 @@ object BrowserExtensionManager {
                 put("allowInPrivate", ext.allowInPrivate)
                 put("sourceType", ext.sourceType.name)
                 put("sourceUrl", ext.sourceUrl)
+                if (ext.chromeStoreId.isNotBlank()) put("chromeStoreId", ext.chromeStoreId)
+                if (ext.manifestVersion > 0) put("manifestVersion", ext.manifestVersion)
+                if (ext.excludeMatches.isNotEmpty()) put("excludeMatches", JSONArray(ext.excludeMatches))
+                if (ext.permissions.isNotEmpty()) put("permissions", JSONArray(ext.permissions))
+                if (ext.popupHtml.isNotBlank()) put("popupHtml", ext.popupHtml)
             }
             arr.put(obj)
         }
@@ -635,6 +645,23 @@ object BrowserExtensionManager {
                     sourceType == ExtensionSourceType.EXTERNAL_URL
                 val defaultEnabled = false
 
+                val excludeArr = obj.optJSONArray("excludeMatches")
+                val excludeList = mutableListOf<String>()
+                if (excludeArr != null) {
+                    for (j in 0 until excludeArr.length()) {
+                        val ex = normalizeMatchPattern(excludeArr.optString(j, ""))
+                        if (ex.isNotBlank() && ex !in excludeList) excludeList.add(ex)
+                    }
+                }
+                val permArr = obj.optJSONArray("permissions")
+                val permList = mutableListOf<String>()
+                if (permArr != null) {
+                    for (j in 0 until permArr.length()) {
+                        val pm = permArr.optString(j, "").trim()
+                        if (pm.isNotBlank() && pm !in permList) permList.add(pm)
+                    }
+                }
+
                 result.add(
                     BrowserExtension(
                         id = obj.optString("id", UUID.randomUUID().toString()).ifBlank { UUID.randomUUID().toString() },
@@ -651,7 +678,12 @@ object BrowserExtensionManager {
                         isPinnedToToolbar = obj.optBoolean("isPinnedToToolbar", true),
                         allowInPrivate = obj.optBoolean("allowInPrivate", false),
                         sourceType = sourceType,
-                        sourceUrl = obj.optString("sourceUrl", "")
+                        sourceUrl = obj.optString("sourceUrl", ""),
+                        chromeStoreId = obj.optString("chromeStoreId", "").trim(),
+                        manifestVersion = obj.optInt("manifestVersion", 0),
+                        excludeMatches = excludeList,
+                        permissions = permList,
+                        popupHtml = obj.optString("popupHtml", "")
                     )
                 )
             }
@@ -928,18 +960,53 @@ object BrowserExtensionManager {
 
     fun parseWebExtensionManifestJson(
         manifestJsonStr: String,
-        bundledFiles: Map<String, String> = emptyMap()
+        bundledFiles: Map<String, String> = emptyMap(),
+        chromeStoreId: String = ""
     ): BrowserExtension? {
         return try {
             val manifest = JSONObject(manifestJsonStr)
-            val name = manifest.optString("name", "WebExtension").trim()
-            val version = manifest.optString("version", "1.0.0").trim()
-            val description = manifest.optString("description", "Diimpor dari paket WebExtension (manifest.json)")
-            val author = manifest.optString("author", "WebExtension Developer")
+            val defaultLocale = manifest.optString("default_locale", "")
+            val localeMessages = ChromeWebStoreSupport.loadLocaleMessages(bundledFiles, defaultLocale)
+            val rawName = manifest.optString("name", "WebExtension").trim()
+            val name = ChromeWebStoreSupport.resolveManifestMessage(rawName, localeMessages)
+                .ifBlank { "WebExtension" }
+            val version = manifest.optString("version", "1.0.0").trim().ifBlank { "1.0.0" }
+            val rawDesc = manifest.optString("description", "Diimpor dari paket WebExtension (manifest.json)")
+            val description = ChromeWebStoreSupport.resolveManifestMessage(rawDesc, localeMessages)
+            val author = when (val rawAuthor = manifest.opt("author")) {
+                is String -> rawAuthor.trim().ifBlank { "Chrome Web Store" }
+                is JSONObject -> rawAuthor.optString("name", "Chrome Web Store").trim().ifBlank { "Chrome Web Store" }
+                else -> "Chrome Web Store"
+            }
+            val manifestVersion = manifest.optInt("manifest_version", 3)
+
+            val permissions = mutableListOf<String>()
+            manifest.optJSONArray("permissions")?.let { pArr ->
+                for (i in 0 until pArr.length()) {
+                    val p = pArr.optString(i, "").trim()
+                    if (p.isNotBlank() && p !in permissions) permissions.add(p)
+                }
+            }
+            manifest.optJSONArray("host_permissions")?.let { hpArr ->
+                for (i in 0 until hpArr.length()) {
+                    val hp = hpArr.optString(i, "").trim()
+                    if (hp.isNotBlank() && hp !in permissions) permissions.add(hp)
+                }
+            }
+
+            val popupPath = manifest.optJSONObject("action")?.optString("default_popup", "").orEmpty().trim()
+                .ifEmpty { manifest.optJSONObject("browser_action")?.optString("default_popup", "").orEmpty().trim() }
+                .ifEmpty { manifest.optJSONObject("page_action")?.optString("default_popup", "").orEmpty().trim() }
+            val popupHtml = if (popupPath.isNotEmpty() && bundledFiles.isNotEmpty()) {
+                ChromeWebStoreSupport.buildSelfContainedPopupHtml(popupPath, bundledFiles)
+            } else {
+                ""
+            }
 
             val jsBuilder = StringBuilder()
             val cssBuilder = StringBuilder()
             val matches = mutableListOf<String>()
+            val excludeMatches = mutableListOf<String>()
             var runAt = ExtensionRunAt.DOCUMENT_END
 
             // Extract content_scripts if present
@@ -952,6 +1019,13 @@ object BrowserExtensionManager {
                         for (j in 0 until mArr.length()) {
                             val pat = normalizeMatchPattern(mArr.optString(j, ""))
                             if (pat.isNotBlank() && pat !in matches) matches.add(pat)
+                        }
+                    }
+                    val exArr = cs.optJSONArray("exclude_matches")
+                    if (exArr != null) {
+                        for (j in 0 until exArr.length()) {
+                            val exPat = normalizeMatchPattern(exArr.optString(j, ""))
+                            if (exPat.isNotBlank() && exPat !in excludeMatches) excludeMatches.add(exPat)
                         }
                     }
                     val runAtStr = cs.optString("run_at", "document_end")
@@ -981,8 +1055,8 @@ object BrowserExtensionManager {
                 }
             }
 
-            // If no content_scripts matched, gather any .js / .css files in the ZIP package
-            if (jsBuilder.isEmpty() && cssBuilder.isEmpty() && bundledFiles.isNotEmpty()) {
+            // If no content_scripts matched, gather non-background .js / .css files in the package
+            if (jsBuilder.isEmpty() && cssBuilder.isEmpty() && popupHtml.isEmpty() && bundledFiles.isNotEmpty()) {
                 bundledFiles.forEach { (path, content) ->
                     when {
                         path.endsWith(".js", ignoreCase = true) -> jsBuilder.append("\n").append(content)
@@ -1001,12 +1075,18 @@ object BrowserExtensionManager {
 
             val finalJs = jsBuilder.toString().trim()
             val finalCss = cssBuilder.toString().trim()
-            if (finalJs.isEmpty() && finalCss.isEmpty()) return null
+            if (finalJs.isEmpty() && finalCss.isEmpty() && popupHtml.isEmpty()) return null
 
             if (matches.isEmpty()) matches.add("*")
+            val cleanStoreId = chromeStoreId.trim().lowercase(Locale.US)
+            val extId = if (cleanStoreId.isNotEmpty()) {
+                "ext_cws_$cleanStoreId"
+            } else {
+                "ext_crx_" + UUID.randomUUID().toString().take(8)
+            }
 
             BrowserExtension(
-                id = "ext_crx_" + UUID.randomUUID().toString().take(8),
+                id = extId,
                 name = name.take(45),
                 version = version.take(16),
                 description = description.take(180),
@@ -1015,11 +1095,20 @@ object BrowserExtensionManager {
                 jsCode = finalJs,
                 cssCode = finalCss,
                 matches = matches,
-                runAt = runAt,
+                runAt = if (finalJs.isEmpty() && finalCss.isEmpty() && popupHtml.isNotEmpty()) {
+                    ExtensionRunAt.MANUAL_ONLY
+                } else {
+                    runAt
+                },
                 isEnabled = false,
                 isPinnedToToolbar = true,
                 allowInPrivate = false,
-                sourceType = ExtensionSourceType.EXTERNAL_FILE
+                sourceType = ExtensionSourceType.EXTERNAL_FILE,
+                chromeStoreId = cleanStoreId,
+                manifestVersion = manifestVersion,
+                excludeMatches = excludeMatches,
+                permissions = permissions.take(32),
+                popupHtml = popupHtml
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to parse WebExtension manifest.json: ${e.message}")
@@ -1027,9 +1116,9 @@ object BrowserExtensionManager {
         }
     }
 
-    private const val MAX_ZIP_ENTRIES = 64
+    private const val MAX_ZIP_ENTRIES = 256
     private const val MAX_SINGLE_ENTRY_BYTES = 1_500_000
-    private const val MAX_TOTAL_ARCHIVE_BYTES = 4_500_000
+    private const val MAX_TOTAL_ARCHIVE_BYTES = 10_000_000
     private const val MAX_RAW_EXTENSION_BYTES = 2_000_000
     private val USERSCRIPT_HEADER_REGEX = Regex("""//\s*==UserScript==([\s\S]*?)//\s*==/UserScript==""")
     private val USERSCRIPT_META_LINE_REGEX = Regex("""^//\s*@(\S+)\s+(.+)$""")
@@ -1097,84 +1186,120 @@ object BrowserExtensionManager {
         }?.value
     }
 
+    /**
+     * Unpacks a CRX2, CRX3, ZIP, or XPI binary package into one [BrowserExtension] with strict
+     * anti-zip-slip path sanitization, entry count limits, and bounded memory extraction.
+     */
+    fun parseExtensionFromArchiveBytes(
+        rawBytes: ByteArray,
+        displayName: String,
+        sourceType: ExtensionSourceType,
+        sourceUrl: String = "",
+        chromeStoreId: String = ""
+    ): List<BrowserExtension> {
+        val zipBytes = ChromeWebStoreSupport.extractZipBytesFromPackage(rawBytes) ?: return emptyList()
+        val filesMap = mutableMapOf<String, String>()
+        ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+            var entryCount = 0
+            var cumulativeBytes = 0
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (++entryCount > MAX_ZIP_ENTRIES) {
+                    throw SecurityException("Arsip ekstensi memiliki terlalu banyak entri (maks $MAX_ZIP_ENTRIES)")
+                }
+                if (!entry.isDirectory) {
+                    val entryName = sanitizeZipEntryName(entry.name)
+                    if (entryName != null && (
+                            entryName.endsWith(".json", true) ||
+                                entryName.endsWith(".js", true) ||
+                                entryName.endsWith(".css", true) ||
+                                entryName.endsWith(".html", true) ||
+                                entryName.endsWith(".htm", true)
+                            )
+                    ) {
+                        val baos = ByteArrayOutputStream()
+                        val buffer = ByteArray(4096)
+                        var count: Int
+                        var entryBytes = 0
+                        while (zis.read(buffer).also { count = it } != -1) {
+                            entryBytes += count
+                            cumulativeBytes += count
+                            if (entryBytes > MAX_SINGLE_ENTRY_BYTES || cumulativeBytes > MAX_TOTAL_ARCHIVE_BYTES) {
+                                throw SecurityException("Ukuran ekstraksi ekstensi melebihi batas memori aman")
+                            }
+                            baos.write(buffer, 0, count)
+                        }
+                        filesMap[entryName] = baos.toString("UTF-8")
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        val manifestContent = findBundledFile(filesMap, "manifest.json")
+        if (manifestContent != null) {
+            val ext = parseWebExtensionManifestJson(
+                manifestJsonStr = manifestContent,
+                bundledFiles = filesMap,
+                chromeStoreId = chromeStoreId
+            )
+            if (ext != null) {
+                return listOf(
+                    enforceExternalImportSafety(
+                        ext.copy(sourceType = sourceType, sourceUrl = sourceUrl)
+                    )
+                )
+            }
+        }
+
+        val combinedJs = filesMap.filterKeys { it.endsWith(".js", true) }.values.joinToString("\n")
+        val combinedCss = filesMap.filterKeys { it.endsWith(".css", true) }.values.joinToString("\n")
+        if (combinedJs.isNotBlank() || combinedCss.isNotBlank()) {
+            return listOf(
+                enforceExternalImportSafety(
+                    BrowserExtension(
+                        id = if (chromeStoreId.isNotBlank()) "ext_cws_$chromeStoreId" else "ext_zip_" + UUID.randomUUID().toString().take(8),
+                        name = displayName.substringBeforeLast(".").ifBlank { "Chrome Extension" }.take(45),
+                        description = "Diimpor dari paket ekstensi ($displayName)",
+                        jsCode = combinedJs,
+                        cssCode = combinedCss,
+                        sourceType = sourceType,
+                        sourceUrl = sourceUrl,
+                        chromeStoreId = chromeStoreId,
+                        isEnabled = false,
+                        isPinnedToToolbar = true,
+                        allowInPrivate = false
+                    )
+                )
+            )
+        }
+        return emptyList()
+    }
+
     suspend fun importExtensionFromUri(context: Context, uri: Uri, displayName: String): List<BrowserExtension> =
         withContext(Dispatchers.IO) {
             val lowerName = displayName.lowercase(Locale.US)
             try {
-                if (lowerName.endsWith(".zip") || lowerName.endsWith(".crx") || lowerName.endsWith(".xpi")) {
-                    val filesMap = mutableMapOf<String, String>()
-                    context.contentResolver.openInputStream(uri)?.use { rawStream ->
-                        ZipInputStream(rawStream).use { zis ->
-                            var entryCount = 0
-                            var cumulativeBytes = 0
-                            var entry = zis.nextEntry
-                            while (entry != null) {
-                                if (++entryCount > MAX_ZIP_ENTRIES) {
-                                    throw SecurityException("Arsip ZIP memiliki terlalu banyak entri (maks $MAX_ZIP_ENTRIES)")
-                                }
-                                if (!entry.isDirectory) {
-                                    val entryName = sanitizeZipEntryName(entry.name)
-                                    if (entryName != null && (
-                                            entryName.endsWith(".json", true) ||
-                                                entryName.endsWith(".js", true) ||
-                                                entryName.endsWith(".css", true)
-                                            )
-                                    ) {
-                                        val baos = ByteArrayOutputStream()
-                                        val buffer = ByteArray(4096)
-                                        var count: Int
-                                        var entryBytes = 0
-                                        while (zis.read(buffer).also { count = it } != -1) {
-                                            entryBytes += count
-                                            cumulativeBytes += count
-                                            if (entryBytes > MAX_SINGLE_ENTRY_BYTES || cumulativeBytes > MAX_TOTAL_ARCHIVE_BYTES) {
-                                                throw SecurityException("Ukuran ekstraksi ZIP melebihi batas memori aman")
-                                            }
-                                            baos.write(buffer, 0, count)
-                                        }
-                                        filesMap[entryName] = baos.toString("UTF-8")
-                                    }
-                                }
-                                zis.closeEntry()
-                                entry = zis.nextEntry
-                            }
-                        }
-                    }
-                    val manifestContent = findBundledFile(filesMap, "manifest.json")
-                    if (manifestContent != null) {
-                        val ext = parseWebExtensionManifestJson(manifestContent, filesMap)
-                        if (ext != null) {
-                            return@withContext listOf(
-                                enforceExternalImportSafety(
-                                    ext.copy(sourceType = ExtensionSourceType.EXTERNAL_FILE)
-                                )
-                            )
-                        }
-                    }
-                    // Fallback: combine any .js / .css inside the zip
-                    val combinedJs = filesMap.filterKeys { it.endsWith(".js", true) }.values.joinToString("\n")
-                    val combinedCss = filesMap.filterKeys { it.endsWith(".css", true) }.values.joinToString("\n")
-                    if (combinedJs.isNotBlank() || combinedCss.isNotBlank()) {
-                        return@withContext listOf(
-                            BrowserExtension(
-                                id = "ext_zip_" + UUID.randomUUID().toString().take(8),
-                                name = displayName.substringBeforeLast(".").ifBlank { "ZIP Extension" },
-                                description = "Diimpor dari paket arsip ekstensi ($displayName)",
-                                jsCode = combinedJs,
-                                cssCode = combinedCss,
-                                sourceType = ExtensionSourceType.EXTERNAL_FILE,
-                                isEnabled = false,
-                                isPinnedToToolbar = true,
-                                allowInPrivate = false
-                            )
-                        )
-                    }
-                    emptyList()
-                } else {
-                    val textContent = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        readBoundedUtf8Text(stream, MAX_RAW_EXTENSION_BYTES)
-                    } ?: return@withContext emptyList()
+                val rawBytes = context.contentResolver.openInputStream(uri)?.use { rawStream ->
+                    ChromeWebStoreSupport.readBoundedBytes(rawStream, ChromeWebStoreSupport.MAX_BINARY_PACKAGE_BYTES)
+                } ?: return@withContext emptyList()
 
+                if (lowerName.endsWith(".zip") ||
+                    lowerName.endsWith(".crx") ||
+                    lowerName.endsWith(".xpi") ||
+                    ChromeWebStoreSupport.isBinaryExtensionArchive(rawBytes)
+                ) {
+                    parseExtensionFromArchiveBytes(
+                        rawBytes = rawBytes,
+                        displayName = displayName,
+                        sourceType = ExtensionSourceType.EXTERNAL_FILE
+                    )
+                } else {
+                    if (rawBytes.size > MAX_RAW_EXTENSION_BYTES) {
+                        throw SecurityException("Ukuran file ekstensi melebihi batas keamanan maksimum (${MAX_RAW_EXTENSION_BYTES / 1024} KB)")
+                    }
+                    val textContent = String(rawBytes, Charsets.UTF_8)
                     parseExtensionFromRawText(textContent, displayName, ExtensionSourceType.EXTERNAL_FILE, "")
                 }
             } catch (e: Exception) {
@@ -1212,7 +1337,15 @@ object BrowserExtensionManager {
     suspend fun importExtensionFromUrl(urlStr: String): Result<List<BrowserExtension>> =
         withContext(Dispatchers.IO) {
             try {
-                val cleanUrl = urlStr.trim()
+                val rawInput = urlStr.trim()
+                val detectedStoreId = ChromeWebStoreSupport.extractChromeExtensionId(rawInput)
+                val cleanUrl = if (detectedStoreId != null) {
+                    ChromeWebStoreSupport.buildChromeWebStoreCrxUrl(detectedStoreId)
+                        ?: return@withContext Result.failure(IllegalArgumentException("ID ekstensi Chrome Web Store tidak valid"))
+                } else {
+                    rawInput
+                }
+
                 if (!cleanUrl.startsWith("https://", true)) {
                     return@withContext Result.failure(
                         IllegalArgumentException("Demi keamanan, impor ekstensi jarak jauh wajib menggunakan protokol terenkripsi https://")
@@ -1226,8 +1359,8 @@ object BrowserExtensionManager {
 
                 var currentUrl = cleanUrl
                 var redirects = 0
-                val maxRedirects = 3
-                var rawText = ""
+                val maxRedirects = 5
+                var downloadedBytes = ByteArray(0)
 
                 while (true) {
                     if (!isSafeRemoteExtensionUrl(currentUrl, resolveDns = true)) {
@@ -1239,7 +1372,7 @@ object BrowserExtensionManager {
                     val request = okhttp3.Request.Builder()
                         .url(currentUrl)
                         .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-                        .header("User-Agent", "AlexBrowser/2.0")
+                        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                         .get()
                         .build()
 
@@ -1271,6 +1404,10 @@ object BrowserExtensionManager {
                                 )
                             }
                             nextUrl
+                        } else if (status == 204 && detectedStoreId != null) {
+                            return@withContext Result.failure(
+                                IllegalStateException("Chrome Web Store tidak menyediakan paket CRX publik untuk ID ekstensi tersebut")
+                            )
                         } else if (status !in 200..299) {
                             return@withContext Result.failure(
                                 IllegalStateException("Gagal mengunduh ekstensi (HTTP $status)")
@@ -1280,7 +1417,9 @@ object BrowserExtensionManager {
                                 ?: return@withContext Result.failure(
                                     IllegalStateException("Respons ekstensi kosong")
                                 )
-                            rawText = stream.use { readBoundedUtf8Text(it, MAX_RAW_EXTENSION_BYTES) }
+                            downloadedBytes = stream.use {
+                                ChromeWebStoreSupport.readBoundedBytes(it, ChromeWebStoreSupport.MAX_BINARY_PACKAGE_BYTES)
+                            }
                             null
                         }
                     }
@@ -1292,15 +1431,43 @@ object BrowserExtensionManager {
                     break
                 }
 
-                val fileName = Uri.parse(currentUrl).lastPathSegment ?: "Remote_Extension.js"
-                val parsed = parseExtensionFromRawText(
-                    rawText = rawText,
-                    fileName = fileName,
-                    sourceType = ExtensionSourceType.EXTERNAL_URL,
-                    sourceUrl = currentUrl
-                )
+                val displayUrl = if (detectedStoreId != null) {
+                    "https://chromewebstore.google.com/detail/$detectedStoreId"
+                } else {
+                    currentUrl
+                }
+                val fileName = if (detectedStoreId != null) {
+                    "$detectedStoreId.crx"
+                } else {
+                    Uri.parse(currentUrl).lastPathSegment ?: "Remote_Extension.js"
+                }
+
+                val parsed = if (ChromeWebStoreSupport.isBinaryExtensionArchive(downloadedBytes) ||
+                    fileName.endsWith(".crx", true) ||
+                    fileName.endsWith(".zip", true) ||
+                    fileName.endsWith(".xpi", true)
+                ) {
+                    parseExtensionFromArchiveBytes(
+                        rawBytes = downloadedBytes,
+                        displayName = fileName,
+                        sourceType = ExtensionSourceType.EXTERNAL_URL,
+                        sourceUrl = displayUrl,
+                        chromeStoreId = detectedStoreId.orEmpty()
+                    )
+                } else {
+                    if (downloadedBytes.size > MAX_RAW_EXTENSION_BYTES) {
+                        throw SecurityException("Ukuran file ekstensi melebihi batas keamanan maksimum (${MAX_RAW_EXTENSION_BYTES / 1024} KB)")
+                    }
+                    parseExtensionFromRawText(
+                        rawText = String(downloadedBytes, Charsets.UTF_8),
+                        fileName = fileName,
+                        sourceType = ExtensionSourceType.EXTERNAL_URL,
+                        sourceUrl = displayUrl
+                    )
+                }
+
                 if (parsed.isEmpty()) {
-                    Result.failure(IllegalArgumentException("Konten URL tidak berisi kode ekstensi JS/CSS/JSON yang valid"))
+                    Result.failure(IllegalArgumentException("Konten URL tidak berisi paket ekstensi Chrome (.crx/.zip) atau kode JS/CSS/JSON yang valid"))
                 } else {
                     Result.success(parsed)
                 }
@@ -1430,6 +1597,13 @@ object BrowserExtensionManager {
         ) {
             return false
         }
+        if (extension.excludeMatches.any { pattern ->
+                val clean = normalizeMatchPattern(pattern)
+                clean.isNotEmpty() && (clean == "*" || host == clean || host.endsWith(".$clean"))
+            }
+        ) {
+            return false
+        }
         if (extension.matches.isEmpty()) return false
         return extension.matches.any { pattern ->
             val clean = normalizeMatchPattern(pattern)
@@ -1527,11 +1701,13 @@ object BrowserExtensionManager {
                 val sanitizedExtJs = extension.jsCode
                     .replace("\u2028", "\\u2028")
                     .replace("\u2029", "\\u2029")
+                val webExtShim = ChromeWebStoreSupport.buildWebExtensionApiShim(extension)
                 val quotedExtErrorPrefix = JSONObject.quote("Extension error [${extension.name}]:")
                 val jsWrapper = """
                     (function() {
                         try {
                             window.__extManualTrigger = $isManualTrigger;
+                            $webExtShim
                             var out = (function() {
                                 $sanitizedExtJs
                             })();

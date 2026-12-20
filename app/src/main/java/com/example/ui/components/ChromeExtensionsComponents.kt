@@ -34,11 +34,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
@@ -103,6 +105,9 @@ fun ChromeExtensionsHubDialog(
 
     var externalUrlInput by remember { mutableStateOf("") }
     var isDownloadingUrl by remember { mutableStateOf(false) }
+    var cwsUrlOrIdInput by remember { mutableStateOf("") }
+    var isInstallingCws by remember { mutableStateOf(false) }
+    var activePopupExtension by remember { mutableStateOf<BrowserExtension?>(null) }
     var rawPasteInput by remember { mutableStateOf("") }
     var rawPasteFileName by remember { mutableStateOf("custom_script.user.js") }
 
@@ -162,6 +167,13 @@ fun ChromeExtensionsHubDialog(
         androidx.compose.ui.window.SecureFlagPolicy.SecureOn
     } else {
         androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    }
+
+    activePopupExtension?.let { popupExt ->
+        ExtensionPopupDialog(
+            extension = popupExt,
+            onDismiss = { activePopupExtension = null }
+        )
     }
 
     Dialog(
@@ -388,7 +400,7 @@ fun ChromeExtensionsHubDialog(
                                                             color = MaterialTheme.colorScheme.secondaryContainer
                                                         ) {
                                                             Text(
-                                                                text = "v${ext.version}",
+                                                                text = if (ext.manifestVersion > 0) "v${ext.version} • MV${ext.manifestVersion}" else "v${ext.version}",
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -449,6 +461,25 @@ fun ChromeExtensionsHubDialog(
                                                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
                                                         Spacer(modifier = Modifier.width(4.dp))
                                                         Text(text = "Jalankan di Situs Ini", fontSize = 11.sp)
+                                                    }
+
+                                                    if (ext.popupHtml.isNotBlank()) {
+                                                        OutlinedButton(
+                                                            onClick = { activePopupExtension = ext },
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                            modifier = Modifier.height(34.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.Extension,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text(
+                                                                text = stringResource(R.string.ext_action_open_popup),
+                                                                fontSize = 11.sp
+                                                            )
+                                                        }
                                                     }
 
                                                     OutlinedButton(
@@ -517,10 +548,115 @@ fun ChromeExtensionsHubDialog(
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
+                                // Chrome Web Store Direct Installer Card
                                 Surface(
-                                    shape = RoundedCornerShape(18.dp),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Extension,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
+                                                Text(
+                                                    text = stringResource(R.string.ext_cws_card_title),
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.ext_cws_card_subtitle),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+
+                                        OutlinedTextField(
+                                            value = cwsUrlOrIdInput,
+                                            onValueChange = { cwsUrlOrIdInput = it },
+                                            label = { Text(stringResource(R.string.ext_cws_input_label)) },
+                                            placeholder = { Text(stringResource(R.string.ext_cws_input_placeholder)) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    val parsedId = ChromeWebStoreSupport.extractChromeExtensionId(cwsUrlOrIdInput)
+                                                    if (parsedId == null) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            context.getString(R.string.ext_cws_invalid_id_toast),
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                        return@Button
+                                                    }
+                                                    isInstallingCws = true
+                                                    viewModel.installChromeWebStoreExtension(parsedId) { res ->
+                                                        isInstallingCws = false
+                                                        res.onSuccess { installed ->
+                                                            Toast.makeText(
+                                                                context,
+                                                                context.getString(R.string.ext_cws_installed_toast, installed.name),
+                                                                Toast.LENGTH_LONG
+                                                            ).show()
+                                                            cwsUrlOrIdInput = ""
+                                                            selectedTab = 0
+                                                        }.onFailure { err ->
+                                                            Toast.makeText(
+                                                                context,
+                                                                context.getString(R.string.ext_cws_install_failed_toast, err.message ?: ""),
+                                                                Toast.LENGTH_LONG
+                                                            ).show()
+                                                        }
+                                                    }
+                                                },
+                                                enabled = !isInstallingCws,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                            ) {
+                                                if (isInstallingCws) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.onPrimary
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(stringResource(R.string.ext_cws_installing))
+                                                } else {
+                                                    Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(stringResource(R.string.ext_cws_install_button))
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = { viewModel.openChromeWebStore() },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text(stringResource(R.string.ext_cws_open_store_button))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -537,11 +673,11 @@ fun ChromeExtensionsHubDialog(
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column {
                                                 Text(
-                                                    text = "1. Impor File Ekstensi dari Penyimpanan Luar",
+                                                    text = stringResource(R.string.ext_file_import_title),
                                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                                 )
                                                 Text(
-                                                    text = "Mendukung paket WebExtension (.zip dengan manifest.json), Userscript (.user.js / .js), UserStyle (.css), dan paket .json",
+                                                    text = stringResource(R.string.ext_file_import_subtitle),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -549,11 +685,13 @@ fun ChromeExtensionsHubDialog(
                                         }
                                         Button(
                                             onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
                                         ) {
                                             Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text(text = "Pilih File Ekstensi (.zip / .user.js / .js / .css / .json)")
+                                            Text(stringResource(R.string.ext_file_import_button))
                                         }
                                     }
                                 }
@@ -872,6 +1010,189 @@ fun ChromeExtensionsHubDialog(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun ChromeWebStoreInstallBanner(
+    isInstalled: Boolean,
+    isInstalling: Boolean,
+    onInstallClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        tonalElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Extension,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(
+                        if (isInstalled) R.string.ext_cws_banner_installed_title
+                        else R.string.ext_cws_banner_detected_title
+                    ),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.ext_cws_banner_subtitle),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = onInstallClick,
+                enabled = !isInstalling,
+                modifier = Modifier.heightIn(min = 44.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                if (isInstalling) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    Text(
+                        text = stringResource(
+                            if (isInstalled) R.string.ext_cws_banner_manage
+                            else R.string.ext_cws_banner_install
+                        ),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ExtensionPopupDialog(
+    extension: BrowserExtension,
+    onDismiss: () -> Unit
+) {
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(extension.id) {
+        onDispose {
+            popupWebView?.let { wv ->
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.destroy()
+                }
+            }
+            popupWebView = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .fillMaxHeight(0.75f)
+                .widthIn(max = 460.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Extension,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = extension.name,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = stringResource(R.string.ext_popup_sandbox_subtitle),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.adshield_action_close)
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp)
+
+                val fullHtml = remember(extension.id, extension.popupHtml) {
+                    val shim = ChromeWebStoreSupport.buildWebExtensionApiShim(extension)
+                    val safeShim = shim.replace("</script", "<\\/script", ignoreCase = true)
+                    "<script>$safeShim</script>\n${extension.popupHtml}"
+                }
+
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.domStorageEnabled = false
+                            settings.databaseEnabled = false
+                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            webViewClient = object : android.webkit.WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: android.webkit.WebResourceRequest?
+                                ): Boolean = true
+                            }
+                            loadDataWithBaseURL(
+                                "https://extension.local/",
+                                fullHtml,
+                                "text/html",
+                                "UTF-8",
+                                null
+                            )
+                            popupWebView = this
+                        }
+                    }
+                )
             }
         }
     }

@@ -569,26 +569,67 @@ fun BrowserScreen(
                 containerColor = containerBg,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
-                    if (!isTablet) {
-                        ChromeMobileBottomBar(
-                            viewModel = viewModel,
-                            activeTab = activeTab,
-                            activeWebView = webViewPool[activeTab.id],
-                            tabsCount = tabs.size,
-                            isIncognito = isIncognito,
-                            pageBlockedCount = pageBlockedCount,
-                            shortcutBarVisible = shortcutBarVisible,
-                            shortcutBarPosition = shortcutBarPosition,
-                            onBack = { viewModel.goBack() },
-                            onForward = { viewModel.goForward() },
-                            onNewTab = { viewModel.addNewTab(isPrivate = isIncognito) },
-                            onHome = { viewModel.goHome() },
-                            onOpenTabs = { viewModel.setTabsDialogVisible(true) },
-                            onOpenShield = { showShieldDialog = true },
-                            onOpenFindInPage = { showFindInPage = true },
-                            onOpenSecurityShield = { showSecurityDashboard = true },
-                            adBlockEnabled = adBlockEnabled
-                        )
+                    val detectedStoreExtId = remember(activeTab.url) {
+                        com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(activeTab.url)
+                    }
+                    val installedExts by viewModel.extensions.collectAsState()
+                    val alreadyInstalledStoreExt = remember(detectedStoreExtId, installedExts) {
+                        detectedStoreExtId != null && installedExts.any { it.chromeStoreId == detectedStoreExtId }
+                    }
+                    var isInstallingStoreExt by remember(detectedStoreExtId) { mutableStateOf(false) }
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (detectedStoreExtId != null) {
+                            ChromeWebStoreInstallBanner(
+                                isInstalled = alreadyInstalledStoreExt,
+                                isInstalling = isInstallingStoreExt,
+                                onInstallClick = {
+                                    if (alreadyInstalledStoreExt) {
+                                        viewModel.setExtensionsHubVisible(true)
+                                    } else if (!isInstallingStoreExt) {
+                                        isInstallingStoreExt = true
+                                        viewModel.installChromeWebStoreExtension(detectedStoreExtId) { res ->
+                                            isInstallingStoreExt = false
+                                            res.onSuccess { installed ->
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.ext_cws_installed_toast, installed.name),
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                                viewModel.setExtensionsHubVisible(true)
+                                            }.onFailure { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.ext_cws_install_failed_toast, err.message ?: ""),
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        if (!isTablet) {
+                            ChromeMobileBottomBar(
+                                viewModel = viewModel,
+                                activeTab = activeTab,
+                                activeWebView = webViewPool[activeTab.id],
+                                tabsCount = tabs.size,
+                                isIncognito = isIncognito,
+                                pageBlockedCount = pageBlockedCount,
+                                shortcutBarVisible = shortcutBarVisible,
+                                shortcutBarPosition = shortcutBarPosition,
+                                onBack = { viewModel.goBack() },
+                                onForward = { viewModel.goForward() },
+                                onNewTab = { viewModel.addNewTab(isPrivate = isIncognito) },
+                                onHome = { viewModel.goHome() },
+                                onOpenTabs = { viewModel.setTabsDialogVisible(true) },
+                                onOpenShield = { showShieldDialog = true },
+                                onOpenFindInPage = { showFindInPage = true },
+                                onOpenSecurityShield = { showSecurityDashboard = true },
+                                adBlockEnabled = adBlockEnabled
+                            )
+                        }
                     }
                 }
             ) { innerPadding ->

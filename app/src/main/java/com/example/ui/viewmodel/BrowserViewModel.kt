@@ -2708,6 +2708,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun installChromeWebStoreExtension(
+        urlOrId: String,
+        onResult: (Result<com.example.manager.BrowserExtension>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = com.example.manager.BrowserExtensionManager.importExtensionFromUrl(urlOrId)
+            res.onSuccess { rawList ->
+                val installed = rawList
+                    .map { com.example.manager.BrowserExtensionManager.enforceExternalImportSafety(it) }
+                    .firstOrNull { it.id !in com.example.manager.BrowserExtensionManager.BUILT_IN_EXTENSION_IDS }
+                if (installed == null) {
+                    onResult(Result.failure(IllegalArgumentException("Paket ekstensi Chrome Web Store tidak valid")))
+                    return@onSuccess
+                }
+                val map = _extensions.value.associateBy { it.id }.toMutableMap()
+                map[installed.id] = installed
+                val updated = map.values.toList()
+                com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)
+                _extensions.value = updated
+                onResult(Result.success(installed))
+            }.onFailure { err ->
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
+    fun openChromeWebStore() {
+        _showExtensionsHub.value = false
+        navigateTo(com.example.manager.ChromeWebStoreSupport.CHROME_WEB_STORE_HOME_URL)
+    }
+
     fun importExtensionsFromRawText(rawText: String, fileName: String = "Custom_Extension.js"): Int {
         val imported = com.example.manager.BrowserExtensionManager.parseExtensionFromRawText(
             rawText = rawText,

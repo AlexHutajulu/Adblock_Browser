@@ -463,4 +463,24 @@
     <string name="nav_back">Kembali</string>
     <string name="nav_home">Beranda</string>
     <string name="menu_toggle_shortcut_bar">Bilah Pintasan &amp; JS</string>
+    <string name="ext_action_open_popup">Popup</string>
+    <string name="ext_cws_card_title">Pasang dari Chrome Web Store</string>
+    <string name="ext_cws_card_subtitle">Tempel tautan Chrome Web Store atau ID 32 huruf untuk mengunduh paket CRX3 secara otomatis</string>
+    <string name="ext_cws_input_label">Tautan Chrome Web Store atau ID Ekstensi</string>
+    <string name="ext_cws_input_placeholder">https://chromewebstore.google.com/detail/.../eimadpbcbfnmbkopoojfekhnkhdbieeh</string>
+    <string name="ext_cws_invalid_id_toast">Tautan Chrome Web Store atau ID 32 huruf tidak valid</string>
+    <string name="ext_cws_installed_toast">Ekstensi \'%1$s\' berhasil dipasang. Aktifkan di tab Terpasang.</string>
+    <string name="ext_cws_install_failed_toast">Gagal memasang dari Chrome Web Store: %1$s</string>
+    <string name="ext_cws_installing">Memasang...</string>
+    <string name="ext_cws_install_button">Pasang CRX</string>
+    <string name="ext_cws_open_store_button">Buka Store</string>
+    <string name="ext_file_import_title">Impor File Ekstensi (.crx / .zip / .user.js)</string>
+    <string name="ext_file_import_subtitle">Mendukung paket Chrome .crx (CRX2/CRX3), .zip (MV2/MV3 manifest.json), .xpi, .user.js, .css, dan .json</string>
+    <string name="ext_file_import_button">Pilih File Ekstensi dari Perangkat</string>
+    <string name="ext_cws_banner_detected_title">Ekstensi Chrome Web Store terdeteksi</string>
+    <string name="ext_cws_banner_installed_title">Ekstensi Chrome ini sudah terpasang</string>
+    <string name="ext_cws_banner_subtitle">Pasang langsung paket CRX dengan verifikasi pasca-kuantum</string>
+    <string name="ext_cws_banner_install">Pasang</string>
+    <string name="ext_cws_banner_manage">Kelola</string>
+    <string name="ext_popup_sandbox_subtitle">Popup WebExtension terisolasi (tanpa akses file lokal)</string>
 </resources>

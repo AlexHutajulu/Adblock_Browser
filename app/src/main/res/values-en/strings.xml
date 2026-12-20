@@ -463,4 +463,24 @@
     <string name="nav_back">Back</string>
     <string name="nav_home">Home</string>
     <string name="menu_toggle_shortcut_bar">Shortcut &amp; JS Bar</string>
+    <string name="ext_action_open_popup">Popup</string>
+    <string name="ext_cws_card_title">Install from Chrome Web Store</string>
+    <string name="ext_cws_card_subtitle">Paste a Chrome Web Store link or 32-letter extension ID to download and unpack CRX3 automatically</string>
+    <string name="ext_cws_input_label">Chrome Web Store URL or Extension ID</string>
+    <string name="ext_cws_input_placeholder">https://chromewebstore.google.com/detail/.../eimadpbcbfnmbkopoojfekhnkhdbieeh</string>
+    <string name="ext_cws_invalid_id_toast">Invalid Chrome Web Store URL or 32-letter extension ID</string>
+    <string name="ext_cws_installed_toast">Extension \'%1$s\' installed. Enable it in the Installed tab.</string>
+    <string name="ext_cws_install_failed_toast">Chrome Web Store install failed: %1$s</string>
+    <string name="ext_cws_installing">Installing...</string>
+    <string name="ext_cws_install_button">Install CRX</string>
+    <string name="ext_cws_open_store_button">Open Store</string>
+    <string name="ext_file_import_title">Import Extension File (.crx / .zip / .user.js)</string>
+    <string name="ext_file_import_subtitle">Supports Chrome .crx (CRX2/CRX3), .zip (MV2/MV3 manifest.json), .xpi, .user.js, .css, and .json</string>
+    <string name="ext_file_import_button">Choose Extension File from Storage</string>
+    <string name="ext_cws_banner_detected_title">Chrome Web Store extension detected</string>
+    <string name="ext_cws_banner_installed_title">This Chrome extension is already installed</string>
+    <string name="ext_cws_banner_subtitle">Install CRX package directly with post-quantum signature protection</string>
+    <string name="ext_cws_banner_install">Install</string>
+    <string name="ext_cws_banner_manage">Manage</string>
+    <string name="ext_popup_sandbox_subtitle">Isolated WebExtension popup (no local file access)</string>
 </resources>
