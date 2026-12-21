@@ -1064,24 +1064,29 @@ object DolbyMediaEngine {
 
         window.__alexSyncAllMediaDolby();
 
-        // 3. Dolby Vision Real-Time Video HDR Engine (Zero-Overhead Pure GPU CSS Shader)
-        var styleEl = document.getElementById('__alex_dolby_vision_style');
-        if (window.__alexDolbyState.visionEnabled) {
-            if (!styleEl) {
-                styleEl = document.createElement('style');
-                styleEl.id = '__alex_dolby_vision_style';
-                (document.head || document.documentElement).appendChild(styleEl);
-            }
-            var nextCss = 'video, .html5-main-video, :fullscreen video, :-webkit-full-screen video { filter: ' + window.__alexDolbyState.cssFilter + ' !important; }';
-            if (styleEl.textContent !== nextCss) {
-                styleEl.textContent = nextCss;
-            }
-        } else {
-            if (styleEl) {
-                styleEl.textContent = '';
-                styleEl.remove();
-            }
-        }
+        // 3. Dolby Vision Real-Time Video HDR Engine (pause GPU CSS filter when app is in background to save heat/battery)
+        window.__alexSyncDolbyBackgroundState = function(inBg) {
+            try {
+                var st = window.__alexDolbyState;
+                var styleEl = document.getElementById('__alex_dolby_vision_style');
+                var shouldApply = !!(st && st.visionEnabled && !inBg && !document.hidden);
+                if (shouldApply) {
+                    if (!styleEl) {
+                        styleEl = document.createElement('style');
+                        styleEl.id = '__alex_dolby_vision_style';
+                        (document.head || document.documentElement).appendChild(styleEl);
+                    }
+                    var nextCss = 'video, .html5-main-video, :fullscreen video, :-webkit-full-screen video { filter: ' + st.cssFilter + ' !important; }';
+                    if (styleEl.textContent !== nextCss) {
+                        styleEl.textContent = nextCss;
+                    }
+                } else if (styleEl) {
+                    styleEl.textContent = '';
+                    styleEl.remove();
+                }
+            } catch(e) {}
+        };
+        window.__alexSyncDolbyBackgroundState(window.__alexAppInBackground === true);
     } catch(err) {}
 })();
         """.trimIndent()

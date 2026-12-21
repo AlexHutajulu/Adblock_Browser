@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -18,6 +19,9 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -26,6 +30,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.util.LruCache
 import android.webkit.WebView
@@ -75,10 +80,29 @@ object BackgroundMediaController {
         private set
     @Volatile var isPlaying: Boolean = false
         private set
+    @Volatile var lastPlayingTimestampMs: Long = 0L
+        private set
+    @Volatile var explicitUserPause: Boolean = false
+        private set
     @Volatile var positionMs: Long = 0L
         private set
     @Volatile var durationMs: Long = 0L
         private set
+
+    fun getActiveMediaWebView(): WebView? = activeMediaWebViewRef?.get()
+
+    /**
+     * Returns true when media is actively playing OR within a short grace window after a track
+     * ends/buffers (excluding explicit user pauses), preventing track-switch kills in background.
+     */
+    fun isPlayingOrInTransitionGrace(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isPlaying) return true
+        if (explicitUserPause) return false
+        val last = lastPlayingTimestampMs
+        return last > 0L && (nowMs - last) <= MEDIA_TRANSITION_GRACE_MS
+    }
+
+    private const val MEDIA_TRANSITION_GRACE_MS = 12_000L
 
     fun attachMediaWebView(webView: WebView) {
         val currentActive = activeMediaWebViewRef?.get()
@@ -317,6 +341,8 @@ object BackgroundMediaController {
         if (onlyIfPrivate && !isPrivateSession) return
         if (matchingWebView != null && activeWv != null && activeWv !== matchingWebView) return
         isPlaying = false
+        lastPlayingTimestampMs = 0L
+        explicitUserPause = true
         isPrivateSession = false
         currentTitle = "AdBlock Browser Media"
         currentArtist = "AdBlock Browser"
@@ -389,6 +415,10 @@ object BackgroundMediaController {
             durationChanged
 
         this.isPlaying = playing
+        if (playing) {
+            this.lastPlayingTimestampMs = nowMs
+            this.explicitUserPause = false
+        }
         this.isPrivateSession = isPrivate
         this.currentTitle = cleanTitle
         this.currentArtist = cleanArtist
@@ -471,6 +501,12 @@ object BackgroundMediaController {
     """
 
     fun togglePlayPause(context: Context) {
+        if (isPlaying) {
+            explicitUserPause = true
+        } else {
+            explicitUserPause = false
+            lastPlayingTimestampMs = System.currentTimeMillis()
+        }
         mainHandler.post {
             val wv = activeMediaWebViewRef?.get() ?: return@post
             wv.onResume()
@@ -502,6 +538,8 @@ object BackgroundMediaController {
     }
 
     fun play(context: Context) {
+        explicitUserPause = false
+        lastPlayingTimestampMs = System.currentTimeMillis()
         mainHandler.post {
             val wv = activeMediaWebViewRef?.get() ?: return@post
             wv.onResume()
@@ -528,6 +566,8 @@ object BackgroundMediaController {
     }
 
     fun pause(context: Context) {
+        explicitUserPause = true
+        isPlaying = false
         mainHandler.post {
             val wv = activeMediaWebViewRef?.get() ?: return@post
             wv.evaluateJavascript(
@@ -635,7 +675,15 @@ class TabPersistenceService : Service() {
                     putExtra(EXTRA_ARTWORK_URL, if (isPrivate) "" else artworkUrl)
                     putExtra(EXTRA_IS_PRIVATE, isPrivate)
                 }
-                context.startService(intent)
+                if (isPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    try {
+                        context.startForegroundService(intent)
+                    } catch (_: Exception) {
+                        context.startService(intent)
+                    }
+                } else {
+                    context.startService(intent)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to sync media session: ${e.message}")
             }
@@ -644,6 +692,7 @@ class TabPersistenceService : Service() {
 
     private var mediaSession: MediaSession? = null
     private var cachedFallbackArtwork: Bitmap? = null
+    private var isForegroundActive = false
     private var isNotificationShown = false
     private var lastNotifiedPlaying: Boolean? = null
     private var lastNotifiedTitle: String = ""
@@ -651,6 +700,134 @@ class TabPersistenceService : Service() {
     private var lastNotifiedArtworkUrl: String = ""
     private var lastNotifiedArtworkBitmap: Bitmap? = null
     private var lastNotifiedDurationMs: Long = -1L
+    private var playbackWakeLock: PowerManager.WakeLock? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val serviceHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var delayedForegroundDemoteTask: Runnable? = null
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                BackgroundMediaController.pause(applicationContext)
+                updateMediaSessionAndNotification(
+                    isPlaying = false,
+                    title = BackgroundMediaController.currentTitle,
+                    artist = BackgroundMediaController.currentArtist,
+                    positionMs = BackgroundMediaController.positionMs,
+                    durationMs = BackgroundMediaController.durationMs,
+                    artworkUrl = BackgroundMediaController.currentArtworkUrl
+                )
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                BackgroundMediaController.pause(applicationContext)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun acquirePlaybackKeepAlive() {
+        delayedForegroundDemoteTask?.let { serviceHandler.removeCallbacks(it) }
+        delayedForegroundDemoteTask = null
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                val wl = playbackWakeLock ?: pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "AdBlockBrowser:MediaPlaybackWakeLock"
+                ).apply { setReferenceCounted(false) }.also { playbackWakeLock = it }
+                if (!wl.isHeld) {
+                    // Bounded 4-hour safety timeout so a crash can never leak a permanent wake lock.
+                    wl.acquire(4 * 60 * 60 * 1000L)
+                }
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(true)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                    .also { audioFocusRequest = it }
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releasePlaybackKeepAlive(abandonAudioFocus: Boolean = false) {
+        try {
+            playbackWakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+            }
+        } catch (_: Throwable) {}
+        if (abandonAudioFocus) {
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (am != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        am.abandonAudioFocus(audioFocusListener)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun promoteToForegroundMedia(notification: Notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isForegroundActive = true
+        } catch (e: Throwable) {
+            Log.w(TAG, "Foreground media promotion fallback: ${e.message}")
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun demoteForegroundMedia(removeNotification: Boolean) {
+        delayedForegroundDemoteTask?.let { serviceHandler.removeCallbacks(it) }
+        delayedForegroundDemoteTask = null
+        releasePlaybackKeepAlive(abandonAudioFocus = removeNotification)
+        if (isForegroundActive) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(if (removeNotification) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(removeNotification)
+                }
+            } catch (_: Throwable) {}
+            isForegroundActive = false
+        }
+        if (removeNotification) {
+            cancelMediaNotification()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -682,7 +859,7 @@ class TabPersistenceService : Service() {
             }
             ACTION_STOP_MEDIA -> {
                 BackgroundMediaController.pause(applicationContext)
-                cancelMediaNotification()
+                demoteForegroundMedia(removeNotification = true)
                 mediaSession?.setMetadata(null)
                 mediaSession?.isActive = false
                 lastNotifiedTitle = ""
@@ -769,7 +946,7 @@ class TabPersistenceService : Service() {
 
                 override fun onStop() {
                     BackgroundMediaController.pause(applicationContext)
-                    cancelMediaNotification()
+                    demoteForegroundMedia(removeNotification = true)
                     session.isActive = false
                 }
             })
@@ -862,10 +1039,30 @@ class TabPersistenceService : Service() {
             session.setPlaybackState(playbackState)
 
             val shouldNotify = metadataChanged || (lastNotifiedPlaying != isPlaying) || !isNotificationShown
-            if (shouldNotify && (isPlaying || isNotificationShown)) {
+            if (isPlaying) {
+                // Promote to a real mediaPlayback Foreground Service + acquire bounded WakeLock & AudioFocus
+                // so Android App Freezer / Xiaomi HyperOS never kills background music or HyperIsland.
+                acquirePlaybackKeepAlive()
                 val notification = buildHyperIslandMediaNotification(
                     session = session,
-                    isPlaying = isPlaying,
+                    isPlaying = true,
+                    title = effectiveTitle,
+                    artist = effectiveArtist,
+                    artwork = resolvedArtwork,
+                    isPrivate = isPrivate
+                )
+                if (!isForegroundActive) {
+                    promoteToForegroundMedia(notification)
+                } else if (shouldNotify) {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.notify(NOTIFICATION_ID, notification)
+                }
+                isNotificationShown = true
+                lastNotifiedPlaying = true
+            } else if (shouldNotify && isNotificationShown) {
+                val notification = buildHyperIslandMediaNotification(
+                    session = session,
+                    isPlaying = false,
                     title = effectiveTitle,
                     artist = effectiveArtist,
                     artwork = resolvedArtwork,
@@ -873,8 +1070,22 @@ class TabPersistenceService : Service() {
                 )
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 nm?.notify(NOTIFICATION_ID, notification)
-                isNotificationShown = true
-                lastNotifiedPlaying = isPlaying
+                lastNotifiedPlaying = false
+
+                // If paused explicitly by user, demote FGS immediately (keep paused HyperIsland notification).
+                // If paused transiently (e.g. YouTube switching to next song / buffering), hold FGS for 12s grace.
+                delayedForegroundDemoteTask?.let { serviceHandler.removeCallbacks(it) }
+                if (BackgroundMediaController.explicitUserPause) {
+                    demoteForegroundMedia(removeNotification = false)
+                } else {
+                    val demoteTask = Runnable {
+                        if (!BackgroundMediaController.isPlaying) {
+                            demoteForegroundMedia(removeNotification = false)
+                        }
+                    }
+                    delayedForegroundDemoteTask = demoteTask
+                    serviceHandler.postDelayed(demoteTask, 12_000L)
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to update HyperIsland / One UI media notification: ${e.message}")
@@ -1121,7 +1332,7 @@ class TabPersistenceService : Service() {
         super.onTaskRemoved(rootIntent)
         Log.d(TAG, "onTaskRemoved: App explicitly swiped away from recent apps / RAM cleaner")
         try {
-            cancelMediaNotification()
+            demoteForegroundMedia(removeNotification = true)
             mediaSession?.isActive = false
             mediaSession?.release()
             mediaSession = null
@@ -1154,7 +1365,7 @@ class TabPersistenceService : Service() {
 
     override fun onDestroy() {
         try {
-            cancelMediaNotification()
+            demoteForegroundMedia(removeNotification = true)
             mediaSession?.isActive = false
             mediaSession?.release()
             mediaSession = null

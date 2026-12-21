@@ -139,6 +139,7 @@ fun HomeScreen(
                 .widthIn(max = contentMaxWidth)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(
                     horizontal = layoutProfile.horizontalPadding,
                     vertical = if (isCompactHeight) 10.dp else 16.dp
@@ -515,9 +516,22 @@ fun HomeScreen(
             }
 
             // ── Optional Recent Bookmarks & History (only when non-empty) ────
-            if (bookmarks.isNotEmpty() || recentHistory.isNotEmpty()) {
+            val uniqueRecentBookmarks = remember(bookmarks) {
+                bookmarks
+                    .distinctBy { it.url.trim().trimEnd('/').lowercase() }
+                    .take(3)
+                    .map { it.title.ifBlank { it.url } to it.url }
+            }
+            val uniqueRecentHistory = remember(recentHistory) {
+                recentHistory
+                    .filterNot { it.url.contains("chromewebstore.google.com/unsupported", ignoreCase = true) }
+                    .distinctBy { it.url.trim().trimEnd('/').lowercase() }
+                    .take(3)
+                    .map { it.title.ifBlank { it.url } to it.url }
+            }
+            if (uniqueRecentBookmarks.isNotEmpty() || uniqueRecentHistory.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(20.dp))
-                if (isWide && bookmarks.isNotEmpty() && recentHistory.isNotEmpty()) {
+                if (isWide && uniqueRecentBookmarks.isNotEmpty() && uniqueRecentHistory.isNotEmpty()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -525,36 +539,36 @@ fun HomeScreen(
                     ) {
                         MinimalLinkListSection(
                             title = stringResource(R.string.menu_bookmarks),
-                            items = bookmarks.take(3).map { it.title.ifBlank { it.url } to it.url },
+                            items = uniqueRecentBookmarks,
                             onNavigate = onNavigate,
                             onViewAll = { viewModel.setBookmarksVisible(true) },
                             modifier = Modifier.weight(1f)
                         )
                         MinimalLinkListSection(
                             title = stringResource(R.string.menu_history),
-                            items = recentHistory.take(3).map { it.title.ifBlank { it.url } to it.url },
+                            items = uniqueRecentHistory,
                             onNavigate = onNavigate,
                             onViewAll = { viewModel.setHistoryVisible(true) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 } else {
-                    if (bookmarks.isNotEmpty()) {
+                    if (uniqueRecentBookmarks.isNotEmpty()) {
                         MinimalLinkListSection(
                             title = stringResource(R.string.menu_bookmarks),
-                            items = bookmarks.take(3).map { it.title.ifBlank { it.url } to it.url },
+                            items = uniqueRecentBookmarks,
                             onNavigate = onNavigate,
                             onViewAll = { viewModel.setBookmarksVisible(true) },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    if (bookmarks.isNotEmpty() && recentHistory.isNotEmpty()) {
+                    if (uniqueRecentBookmarks.isNotEmpty() && uniqueRecentHistory.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(14.dp))
                     }
-                    if (recentHistory.isNotEmpty()) {
+                    if (uniqueRecentHistory.isNotEmpty()) {
                         MinimalLinkListSection(
                             title = stringResource(R.string.menu_history),
-                            items = recentHistory.take(3).map { it.title.ifBlank { it.url } to it.url },
+                            items = uniqueRecentHistory,
                             onNavigate = onNavigate,
                             onViewAll = { viewModel.setHistoryVisible(true) },
                             modifier = Modifier.fillMaxWidth()
@@ -570,7 +584,7 @@ fun HomeScreen(
                 showCardContainer = false
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(28.dp))
         }
     }
 }
@@ -706,12 +720,7 @@ private fun MinimalLinkListSection(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Public,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        com.example.manager.SiteIcon(host = url, sizeDp = 18)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -760,6 +769,7 @@ private fun MinimalIncognitoHomePage(
                 .widthIn(max = contentMaxWidth)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(
                     horizontal = layoutProfile.horizontalPadding,
                     vertical = if (isCompactHeight) 10.dp else 18.dp

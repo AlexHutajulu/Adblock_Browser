@@ -241,6 +241,11 @@ object AbpRuleEngine {
         }
     }
 
+    data class RequestEvaluation(
+        val blockMatch: MatchResult?,
+        val explicitlyAllowed: Boolean
+    )
+
     class RuleSet(
         val domainOnlyBlock: Map<String, List<CustomRule>>,
         val domainOnlyAllow: Map<String, List<CustomRule>>,
@@ -251,6 +256,45 @@ object AbpRuleEngine {
         val totalRulesSkipped: Int,
         val scriptlets: ScriptletEngine.ScriptletRuleSet = ScriptletEngine.ScriptletRuleSet(emptyList())
     ) {
+        // Pre-index domain-anchored and $important rules so hot-path checks avoid O(N) scans across thousands of rules.
+        private val importantDomainBlockRules: Map<String, List<CustomRule>>
+        private val importantUnanchoredBlockRules: List<CustomRule>
+        private val regularDomainBlockRules: Map<String, List<CustomRule>>
+        private val regularUnanchoredBlockRules: List<CustomRule>
+        private val domainAnchoredAllowRules: Map<String, List<CustomRule>>
+        private val unanchoredAllowRules: List<CustomRule>
+
+        init {
+            val impDom = HashMap<String, MutableList<CustomRule>>()
+            val impUnanch = ArrayList<CustomRule>()
+            val regDom = HashMap<String, MutableList<CustomRule>>()
+            val regUnanch = ArrayList<CustomRule>()
+            for (rule in blockRules) {
+                val dom = rule.domainTarget
+                if (rule.isImportant) {
+                    if (dom != null) impDom.getOrPut(dom) { ArrayList() }.add(rule)
+                    else impUnanch.add(rule)
+                } else {
+                    if (dom != null) regDom.getOrPut(dom) { ArrayList() }.add(rule)
+                    else regUnanch.add(rule)
+                }
+            }
+            importantDomainBlockRules = impDom
+            importantUnanchoredBlockRules = impUnanch
+            regularDomainBlockRules = regDom
+            regularUnanchoredBlockRules = regUnanch
+
+            val allowDom = HashMap<String, MutableList<CustomRule>>()
+            val allowUnanch = ArrayList<CustomRule>()
+            for (rule in allowRules) {
+                val dom = rule.domainTarget
+                if (dom != null) allowDom.getOrPut(dom) { ArrayList() }.add(rule)
+                else allowUnanch.add(rule)
+            }
+            domainAnchoredAllowRules = allowDom
+            unanchoredAllowRules = allowUnanch
+        }
+
         fun isDomainBlocked(host: String): Boolean {
             val clean = cleanHost(host)
             if (clean.isEmpty()) return false
@@ -281,16 +325,13 @@ object AbpRuleEngine {
             return false
         }
 
-        fun matchesAllowRule(
-            url: String,
-            sourceHost: String,
-            resourceType: ResourceType = ResourceType.OTHER
+        private fun matchesAllowRuleNormalized(
+            lowerUrl: String,
+            reqHost: String,
+            srcHost: String,
+            isThirdParty: Boolean,
+            resourceType: ResourceType
         ): Boolean {
-            val lowerUrl = url.lowercase(Locale.US)
-            val reqHost = cleanHost(extractHost(lowerUrl))
-            val srcHost = cleanHost(sourceHost)
-            val isThirdParty = isThirdParty(reqHost, srcHost)
-
             var h = reqHost
             while (h.isNotEmpty()) {
                 domainOnlyAllow[h]?.forEach { rule ->
@@ -301,11 +342,20 @@ object AbpRuleEngine {
                         return true
                     }
                 }
+                domainAnchoredAllowRules[h]?.forEach { rule ->
+                    if (rule.matchesType(resourceType) &&
+                        rule.matchesParty(isThirdParty) &&
+                        rule.matchesSourceDomain(srcHost) &&
+                        rule.matchesUrl(lowerUrl, reqHost)
+                    ) {
+                        return true
+                    }
+                }
                 val dot = h.indexOf('.')
                 h = if (dot != -1) h.substring(dot + 1) else ""
             }
 
-            for (rule in allowRules) {
+            for (rule in unanchoredAllowRules) {
                 if (rule.matchesType(resourceType) &&
                     rule.matchesParty(isThirdParty) &&
                     rule.matchesSourceDomain(srcHost) &&
@@ -317,11 +367,23 @@ object AbpRuleEngine {
             return false
         }
 
-        fun shouldBlock(
+        fun matchesAllowRule(
             url: String,
             sourceHost: String,
             resourceType: ResourceType = ResourceType.OTHER
-        ): MatchResult? {
+        ): Boolean {
+            val lowerUrl = url.lowercase(Locale.US)
+            val reqHost = cleanHost(extractHost(lowerUrl))
+            val srcHost = cleanHost(sourceHost)
+            val isThirdParty = isThirdParty(reqHost, srcHost)
+            return matchesAllowRuleNormalized(lowerUrl, reqHost, srcHost, isThirdParty, resourceType)
+        }
+
+        fun evaluateRequest(
+            url: String,
+            sourceHost: String,
+            resourceType: ResourceType = ResourceType.OTHER
+        ): RequestEvaluation {
             val lowerUrl = url.lowercase(Locale.US)
             val reqHost = cleanHost(extractHost(lowerUrl))
             val srcHost = cleanHost(sourceHost)
@@ -338,25 +400,33 @@ object AbpRuleEngine {
                         rule.matchesParty(isThirdParty) &&
                         rule.matchesSourceDomain(srcHost)
                     ) {
-                        return MatchResult(false, rule.rawLine, "important-domain-rule")
+                        return RequestEvaluation(MatchResult(false, rule.rawLine, "important-domain-rule"), false)
+                    }
+                }
+                importantDomainBlockRules[hImp]?.forEach { rule ->
+                    if (rule.matchesType(resourceType) &&
+                        rule.matchesParty(isThirdParty) &&
+                        rule.matchesSourceDomain(srcHost) &&
+                        rule.matchesUrl(lowerUrl, reqHost)
+                    ) {
+                        return RequestEvaluation(MatchResult(false, rule.rawLine, "important-custom-rule"), false)
                     }
                 }
                 val dot = hImp.indexOf('.')
                 hImp = if (dot != -1) hImp.substring(dot + 1) else ""
             }
-            for (rule in blockRules) {
-                if (!rule.isImportant) continue
+            for (rule in importantUnanchoredBlockRules) {
                 if (rule.matchesType(resourceType) &&
                     rule.matchesParty(isThirdParty) &&
                     rule.matchesSourceDomain(srcHost) &&
                     rule.matchesUrl(lowerUrl, reqHost)
                 ) {
-                    return MatchResult(false, rule.rawLine, "important-custom-rule")
+                    return RequestEvaluation(MatchResult(false, rule.rawLine, "important-custom-rule"), false)
                 }
             }
 
-            if (matchesAllowRule(lowerUrl, srcHost, resourceType)) {
-                return null
+            if (matchesAllowRuleNormalized(lowerUrl, reqHost, srcHost, isThirdParty, resourceType)) {
+                return RequestEvaluation(null, true)
             }
 
             var h = reqHost
@@ -366,14 +436,28 @@ object AbpRuleEngine {
                         rule.matchesParty(isThirdParty) &&
                         rule.matchesSourceDomain(srcHost)
                     ) {
-                        return MatchResult(false, rule.rawLine, "domain-rule")
+                        return RequestEvaluation(MatchResult(false, rule.rawLine, "domain-rule"), false)
+                    }
+                }
+                regularDomainBlockRules[h]?.forEach { rule ->
+                    if (rule.matchesType(resourceType) &&
+                        rule.matchesParty(isThirdParty) &&
+                        rule.matchesSourceDomain(srcHost) &&
+                        rule.matchesUrl(lowerUrl, reqHost)
+                    ) {
+                        return RequestEvaluation(MatchResult(false, rule.rawLine, "custom-rule"), false)
                     }
                 }
                 val dot = h.indexOf('.')
                 h = if (dot != -1) h.substring(dot + 1) else ""
             }
 
-            for (rule in blockRules) {
+            val hasVideoAdIndicator = if (resourceType.isMediaFamily) hasExplicitVideoAdIndicator(lowerUrl) else false
+            val isImage = resourceType == ResourceType.IMAGE
+            val hasImageAdIndicator = if (isImage) hasExplicitImageAdIndicator(lowerUrl) else false
+            val isContentImg = if (isImage && !hasImageAdIndicator) isLikelyContentImagePath(lowerUrl) else false
+
+            for (rule in regularUnanchoredBlockRules) {
                 // Skip unanchored generic substring rules on first-party requests, media streams, and content images.
                 if (!isThirdParty && !rule.isDomainAnchored && rule.includedDomains == null && rule.thirdPartyOnly != false) {
                     continue
@@ -382,15 +466,15 @@ object AbpRuleEngine {
                     !rule.isDomainAnchored &&
                     rule.includedDomains == null &&
                     !rule.hasExplicitMediaType() &&
-                    !hasExplicitVideoAdIndicator(lowerUrl)
+                    !hasVideoAdIndicator
                 ) {
                     continue
                 }
-                if (resourceType == ResourceType.IMAGE &&
+                if (isImage &&
                     !rule.isDomainAnchored &&
                     rule.includedDomains == null &&
-                    !hasExplicitImageAdIndicator(lowerUrl) &&
-                    (!rule.hasExplicitImageType() || isLikelyContentImagePath(lowerUrl))
+                    !hasImageAdIndicator &&
+                    (!rule.hasExplicitImageType() || isContentImg)
                 ) {
                     continue
                 }
@@ -399,11 +483,17 @@ object AbpRuleEngine {
                     rule.matchesSourceDomain(srcHost) &&
                     rule.matchesUrl(lowerUrl, reqHost)
                 ) {
-                    return MatchResult(false, rule.rawLine, "custom-rule")
+                    return RequestEvaluation(MatchResult(false, rule.rawLine, "custom-rule"), false)
                 }
             }
-            return null
+            return RequestEvaluation(null, false)
         }
+
+        fun shouldBlock(
+            url: String,
+            sourceHost: String,
+            resourceType: ResourceType = ResourceType.OTHER
+        ): MatchResult? = evaluateRequest(url, sourceHost, resourceType).blockMatch
     }
 
     internal fun hasExplicitVideoAdIndicator(lowerUrl: String): Boolean {

@@ -86,7 +86,7 @@ object ChromeWebStoreSupport {
         val cleanId = extensionId.trim().lowercase(Locale.US)
         if (!CHROME_EXT_ID_REGEX.matches(cleanId)) return null
         return "https://clients2.google.com/service/update2/crx" +
-            "?response=redirect&prodversion=131.0.6778.200&acceptformat=crx2,crx3" +
+            "?response=redirect&prodversion=135.0.7049.111&acceptformat=crx2,crx3" +
             "&x=id%3D$cleanId%26installsource%3Dondemand%26uc"
     }
 

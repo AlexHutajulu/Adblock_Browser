@@ -334,8 +334,10 @@ class AdBlockWebViewClient(
             }
         }
 
+        val allowState = BooleanArray(1) // [0] = true if explicitly matched by an ABP @@ allow rule
+        val allowComputed = BooleanArray(1)
         var reason = if (mode != PrivacyMode.OFF || trackerOnlyActive) {
-            checkRules(reqHost, pgHost, lower, mode, trackerEnabled, streamBoost, resType, isFirstParty)
+            checkRules(reqHost, pgHost, lower, mode, trackerEnabled, streamBoost, resType, isFirstParty, allowState, allowComputed)
         } else {
             null
         }
@@ -343,8 +345,12 @@ class AdBlockWebViewClient(
         // Non-blocking DoH DNS filter check for third-party requests (runs even if AdBlock mode is OFF when DNS layer is enabled).
         var dnsVerdictPending = false
         if (reason == null && !isFirstParty && dnsLayerActive) {
-            val explicitlyAllowed = com.example.manager.FilterListManager.getCachedRules()
-                ?.ruleSet?.matchesAllowRule(lower, pgHost, resType) == true
+            val explicitlyAllowed = if (allowComputed[0]) {
+                allowState[0]
+            } else {
+                com.example.manager.FilterListManager.getCachedRules()
+                    ?.ruleSet?.matchesAllowRule(lower, pgHost, resType) == true
+            }
             val protectBalancedMedia = (mode == PrivacyMode.BALANCED || streamBoost) && resType.isMediaFamily
             val protectBalancedContentImage = mode == PrivacyMode.BALANCED &&
                 resType == com.example.manager.AbpRuleEngine.ResourceType.IMAGE &&
@@ -400,10 +406,10 @@ class AdBlockWebViewClient(
         if (hasGesture && isSameSite) return false
 
         // Known ad redirect networks are blocked even on user gesture.
-        val isKnownAd = REDIRECT_BLOCK_DOMAINS.any { host == it || host.endsWith(".$it") } ||
-            AD_DOMAINS.any { host == it || host.endsWith(".$it") } ||
-            AGGRESSIVE_DOMAINS.any { host == it || host.endsWith(".$it") } ||
-            ULTRA_AGGRESSIVE_DOMAINS.any { host == it || host.endsWith(".$it") } ||
+        val isKnownAd = isDomainInSet(host, REDIRECT_BLOCK_DOMAINS) ||
+            isDomainInSet(host, AD_DOMAINS) ||
+            isDomainInSet(host, AGGRESSIVE_DOMAINS) ||
+            isDomainInSet(host, ULTRA_AGGRESSIVE_DOMAINS) ||
             (com.example.manager.FilterListManager.getCachedRules()?.ruleSet?.isDomainBlocked(host) == true)
 
         if (isKnownAd) {
@@ -514,7 +520,9 @@ class AdBlockWebViewClient(
         trackerEnabled: Boolean,
         streamBoost: Boolean,
         resType: com.example.manager.AbpRuleEngine.ResourceType = com.example.manager.AbpRuleEngine.ResourceType.OTHER,
-        isFirstParty: Boolean = (pgHost.isNotEmpty() && com.example.manager.SiteDomainPolicy.isSameSite(reqHost, pgHost))
+        isFirstParty: Boolean = (pgHost.isNotEmpty() && com.example.manager.SiteDomainPolicy.isSameSite(reqHost, pgHost)),
+        allowStateOut: BooleanArray? = null,
+        allowComputedOut: BooleanArray? = null
     ): String? {
         val isMediaResource = resType.isMediaFamily || isCleanStreamingPath(lowerUrl)
         if (isMediaResource && streamBoost) {
@@ -523,7 +531,7 @@ class AdBlockWebViewClient(
         val isProtectedContentImage = resType == com.example.manager.AbpRuleEngine.ResourceType.IMAGE &&
             com.example.manager.AbpRuleEngine.isLikelyContentImagePath(lowerUrl)
 
-        val isKnownAdDomain = AD_DOMAINS.any { reqHost == it || reqHost.endsWith(".$it") }
+        val isKnownAdDomain = !isFirstParty && isDomainInSet(reqHost, AD_DOMAINS)
         val adBlockActive = (mode != PrivacyMode.OFF)
         val isAggressive = (mode == PrivacyMode.AGGRESSIVE)
 
@@ -565,7 +573,7 @@ class AdBlockWebViewClient(
             return null
         }
 
-        if (!isFirstParty && AGGRESSIVE_DOMAINS.any { reqHost == it || reqHost.endsWith(".$it") }) {
+        if (!isFirstParty && isDomainInSet(reqHost, AGGRESSIVE_DOMAINS)) {
             return "aggressive-ad"
         }
         if (!isFirstParty && !isFirstPartyCriticalFlow && !isMediaResource && !isProtectedContentImage &&
@@ -578,7 +586,7 @@ class AdBlockWebViewClient(
         }
 
         if (isAggressive) {
-            if (!isFirstParty && ULTRA_AGGRESSIVE_DOMAINS.any { reqHost == it || reqHost.endsWith(".$it") }) {
+            if (!isFirstParty && isDomainInSet(reqHost, ULTRA_AGGRESSIVE_DOMAINS)) {
                 return "ultra-aggressive-ad"
             }
             if (!isFirstParty && !isFirstPartyCriticalFlow && !isMediaResource && !isProtectedContentImage &&
@@ -599,9 +607,13 @@ class AdBlockWebViewClient(
             resType
         }
         val cachedRules = com.example.manager.FilterListManager.getCachedRules()
+        var explicitlyAllowed = false
         if (cachedRules != null) {
-            val match = cachedRules.ruleSet.shouldBlock(lowerUrl, pgHost, effectiveResType)
-            if (match != null) {
+            val eval = cachedRules.ruleSet.evaluateRequest(lowerUrl, pgHost, effectiveResType)
+            explicitlyAllowed = eval.explicitlyAllowed
+            allowComputedOut?.set(0, true)
+            allowStateOut?.set(0, explicitlyAllowed)
+            if (eval.blockMatch != null) {
                 val isTrackerLike = com.example.manager.TrackerClassifier.isTrackerRequest(reqHost, lowerUrl) ||
                     lowerUrl.contains("analytics") || lowerUrl.contains("tracker") ||
                     lowerUrl.contains("pixel") || lowerUrl.contains("telemetry") ||
@@ -615,18 +627,15 @@ class AdBlockWebViewClient(
         }
 
         // Heuristics run last and never override an explicit ABP allow rule.
-        if (adBlockActive) {
-            val explicitlyAllowed = cachedRules?.ruleSet?.matchesAllowRule(lowerUrl, pgHost, effectiveResType) == true
-            if (!explicitlyAllowed) {
-                val heuristic = HeuristicsEngine.heuristicReason(
-                    host = reqHost,
-                    lowerUrl = lowerUrl,
-                    isFirstParty = isFirstParty,
-                    resType = effectiveResType,
-                    aggressive = isAggressive
-                )
-                if (heuristic != null) return heuristic
-            }
+        if (adBlockActive && !explicitlyAllowed) {
+            val heuristic = HeuristicsEngine.heuristicReason(
+                host = reqHost,
+                lowerUrl = lowerUrl,
+                isFirstParty = isFirstParty,
+                resType = effectiveResType,
+                aggressive = isAggressive
+            )
+            if (heuristic != null) return heuristic
         }
 
         return null
@@ -636,31 +645,34 @@ class AdBlockWebViewClient(
         return CRITICAL_FLOW_KEYWORDS.any { lowerUrl.contains(it) }
     }
 
-    private fun isDomainBlocked(host: String, blockSet: HashSet<String>): Boolean {
-        if (host.isEmpty()) return false
-        if (blockSet.contains(host)) return true
+    private fun isDomainInSet(host: String, domainSet: Set<String>): Boolean {
+        if (host.isEmpty() || domainSet.isEmpty()) return false
+        if (domainSet.contains(host)) return true
         var idx = host.indexOf('.')
         while (idx != -1) {
             val parent = host.substring(idx + 1)
-            if (blockSet.contains(parent)) return true
+            if (domainSet.contains(parent)) return true
             idx = host.indexOf('.', idx + 1)
         }
         return false
     }
 
+    private fun isDomainBlocked(host: String, blockSet: HashSet<String>): Boolean =
+        isDomainInSet(host, blockSet)
+
     private fun isSafeDomain(host: String): Boolean {
-        if (SAFE_EXCLUSIONS.any { host == it || host.endsWith(".$it") }) return false
-        return SAFE_DOMAINS.any { host == it || host.endsWith(".$it") }
+        if (isDomainInSet(host, SAFE_EXCLUSIONS)) return false
+        return isDomainInSet(host, SAFE_DOMAINS)
     }
 
     internal fun isCriticalBypassDomain(host: String): Boolean {
-        if (host.isEmpty()) return false
-        return CRITICAL_BYPASS_DOMAINS.any { host == it || host.endsWith(".$it") }
+        return isDomainInSet(host, CRITICAL_BYPASS_DOMAINS)
     }
 
     private fun isWhitelistedHost(host: String): Boolean {
+        if (whitelisted.isEmpty()) return false
         val n = normalizeHost(host)
-        return whitelisted.any { n == it || n.endsWith(".$it") }
+        return isDomainInSet(n, whitelisted)
     }
 
     // Store the injected style node on window instead of adding a detectable DOM id or attribute.
@@ -1123,11 +1135,11 @@ class AdBlockWebViewClient(
             "pushground.com", "megapush.com", "dao.ad", "propush.me",
             "outbrainimg.com", "trc.taboola.com", "vidazoo.com", "connatix.com",
             "primis.tech", "aniview.com", "springserve.com", "spotxchange.com",
-            "spotx.tv", "lkqd.net", "fyber.com", "ironsrc.com", "Tapjoy.com",
-            "tapjoy.com", "startappservice.com", "Smaato.net", "smaato.net",
+            "spotx.tv", "lkqd.net", "fyber.com", "ironsrc.com",
+            "tapjoy.com", "startappservice.com", "smaato.net",
             "sonobi.com", "gumgum.com", "triplelift.com", "sovrn.com",
             "lijit.com", "zedo.com", "undertone.com", "conversantmedia.com",
-            "fastclick.net", "valueclick.com", "Burstnet.com", "burstnet.com",
+            "fastclick.net", "valueclick.com", "burstnet.com",
             "tribalfusion.com", "exponential.com", "adblade.com", "content.ad",
             "adrecover.com", "d38psrni17bvxu.cloudfront.net"
         )
@@ -1350,7 +1362,12 @@ class AdBlockWebViewClient(
     if(!el||el.nodeType!==1) return false;
     var cls=typeof el.className==='string'?el.className:'';
     var id=el.id||'';
-    return BAIT_RX.test(cls)||BAIT_RX.test(id)||el.tagName==='INS'&&cls.indexOf('adsbygoogle')>-1;
+    if(!cls&&!id) return false;
+    if(el.tagName==='INS'&&cls.indexOf('adsbygoogle')>-1) return true;
+    // Cheap ASCII fast-path: skip regex unless class/id even contains ad/banner/pub substrings.
+    var lc=(cls+' '+id).toLowerCase();
+    if(lc.indexOf('ad')===-1&&lc.indexOf('banner')===-1&&lc.indexOf('pub_')===-1) return false;
+    return BAIT_RX.test(cls)||BAIT_RX.test(id);
   }
   try{
     var proto=HTMLElement.prototype;
@@ -1669,13 +1686,20 @@ class AdBlockWebViewClient(
 
   sweepAntiAdblockModals();
   var timer=null;
-  new MutationObserver(function(){
-    if(timer||document.hidden) return;
+  new MutationObserver(function(muts){
+    if(timer||document.hidden||window.__alexAppInBackground===true) return;
+    var hasEl=false;
+    for(var i=0;i<muts.length&&!hasEl;i++){
+      var an=muts[i].addedNodes;
+      for(var j=0;j<an.length;j++){if(an[j].nodeType===1){hasEl=true;break;}}
+    }
+    if(!hasEl) return;
     timer=setTimeout(function(){
       timer=null;
-      var raf=window.requestAnimationFrame||function(cb){cb();};
-      raf(sweepAntiAdblockModals);
-    },500);
+      if(document.hidden||window.__alexAppInBackground===true) return;
+      var sched=window.requestIdleCallback||function(cb){setTimeout(cb,120);};
+      sched(sweepAntiAdblockModals);
+    },1500);
   }).observe(document.documentElement,{childList:true,subtree:true});
 })();
         """.trimIndent()
@@ -1875,13 +1899,28 @@ class AdBlockWebViewClient(
   }
   clean(document);
   var cleanTimer=null;
-  new MutationObserver(function(){
-    if(cleanTimer||document.hidden||isUserTyping()) return;
+  var pendingRoots=[];
+  new MutationObserver(function(muts){
+    if(document.hidden||window.__alexAppInBackground===true||isUserTyping()) return;
+    for(var i=0;i<muts.length&&pendingRoots.length<16;i++){
+      var an=muts[i].addedNodes;
+      for(var j=0;j<an.length&&pendingRoots.length<16;j++){
+        if(an[j].nodeType===1) pendingRoots.push(an[j]);
+      }
+    }
+    if(cleanTimer||pendingRoots.length===0) return;
     cleanTimer=setTimeout(function(){
       cleanTimer=null;
-      var sched=window.requestIdleCallback||function(cb){setTimeout(cb,120);};
-      sched(function(){clean(document);});
-    },1500);
+      var batch=pendingRoots;
+      pendingRoots=[];
+      if(document.hidden||window.__alexAppInBackground===true||isUserTyping()) return;
+      var sched=window.requestIdleCallback||function(cb){setTimeout(cb,150);};
+      sched(function(){
+        for(var k=0;k<batch.length;k++){
+          if(batch[k]&&batch[k].isConnected) clean(batch[k]);
+        }
+      });
+    },2500);
   }).observe(document.documentElement,{childList:true,subtree:true});
 })();
         """.trimIndent()
@@ -1894,6 +1933,7 @@ class AdBlockWebViewClient(
   window.__AlexYTSkip=true;
   var busy=false;
   var timer=null;
+  var lastSlotSweep=0;
   function isTyping(){
     try{var a=document.activeElement;return !!(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable));}catch(e){return false;}
   }
@@ -1902,12 +1942,12 @@ class AdBlockWebViewClient(
     if(busy||document.hidden||isTyping()) return;
     busy=true;
     try{
-      var c=document.querySelector('.ytp-ad-overlay-close-button,.ytp-ad-feedback-dialog-close-button');
-      if(c) c.click();
-      var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,.ytp-ad-skip-button-slot button');
-      if(b){b.click();}
       var player=document.querySelector('#movie_player.ad-showing,#movie_player.ad-interrupting,.html5-video-player.ad-showing,.html5-video-player.ad-interrupting');
       if(player){
+        var c=document.querySelector('.ytp-ad-overlay-close-button,.ytp-ad-feedback-dialog-close-button');
+        if(c) c.click();
+        var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,.ytp-ad-skip-button-slot button');
+        if(b){b.click();}
         var v=player.querySelector('video')||document.querySelector('video.html5-main-video');
         if(v){
           if(!window.__asYtMutedByAd){
@@ -1926,18 +1966,26 @@ class AdBlockWebViewClient(
         }
         window.__asYtMutedByAd=false;
       }
-      var slots=document.querySelectorAll('ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-companion-slot-renderer,ytd-action-companion-ad-renderer,ytd-promoted-video-renderer,ytd-search-pyv-renderer,ytm-promoted-sparkles-web-renderer,#player-ads,#masthead-ad');
-      for(var i=0;i<slots.length;i++){slots[i].remove();}
+      var now=Date.now();
+      if(window.__alexAppInBackground!==true&&now-lastSlotSweep>=2500){
+        lastSlotSweep=now;
+        var slots=document.querySelectorAll('ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-companion-slot-renderer,ytd-action-companion-ad-renderer,ytd-promoted-video-renderer,ytd-search-pyv-renderer,ytm-promoted-sparkles-web-renderer,#player-ads,#masthead-ad');
+        for(var i=0;i<slots.length;i++){slots[i].remove();}
+      }
     }catch(e){}
     busy=false;
   }
   function skip(){
     if(timer||document.hidden||isTyping()) return;
-    timer=setTimeout(runSkip,950);
+    timer=setTimeout(runSkip,window.__alexAppInBackground===true?2000:1200);
   }
   runSkip();
-  new MutationObserver(function(){skip();})
-    .observe(document.documentElement,{childList:true,subtree:true});
+  new MutationObserver(function(muts){
+    if(timer||document.hidden||isTyping()) return;
+    for(var i=0;i<muts.length;i++){
+      if(muts[i].addedNodes&&muts[i].addedNodes.length>0){skip();return;}
+    }
+  }).observe(document.documentElement,{childList:true,subtree:true});
 })();
         """.trimIndent()
 
@@ -2025,56 +2073,112 @@ class AdBlockWebViewClient(
     }catch(e){}
   }
 
-  function step1(){
-    var SELS=['[data-ad-unit]','[data-google-query-id]',
-      'iframe[src*="doubleclick"]','iframe[src*="googlesyndication"]',
-      'iframe[src*="adnxs"]','iframe[src*="amazon-adsystem"]',
-      'div[id^="google_ads"]'];
-    SELS.forEach(function(s){
-      try{document.querySelectorAll(s).forEach(function(el){if(!isProtected(el))hide(el);});}
-      catch(e){}
-    });
-  }
+  var visited=typeof WeakSet!=='undefined'?new WeakSet():null;
+  var CANDIDATE_SEL='[class*="ad" i],[id*="ad" i],[class*="banner" i],[id*="banner" i],[class*="float" i],[class*="sticky" i],[class*="popup" i],[class*="overlay" i],[class*="slot" i],[class*="judi" i],[style*="fixed" i],[style*="sticky" i],aside,ins';
+  var MAX_SCAN_PER_SWEEP=120;
 
-  function step2(){
-    if(IS_STREAMING) return;
-    try{['iframe','img'].forEach(function(t){
-      document.querySelectorAll(t+'[src]').forEach(function(el){
-        if(isIAB(el)&&hasGambling(el)&&!isProtected(el)){
-          var c=el.closest('a')||el;
-          if(!isProtected(c)) hide(c);
+  function collectCandidates(roots){
+    var out=[];
+    if(roots&&roots.length>0){
+      for(var i=0;i<roots.length&&out.length<MAX_SCAN_PER_SWEEP;i++){
+        var r=roots[i];
+        if(!r||!r.isConnected||r.nodeType!==1) continue;
+        if(!visited||!visited.has(r)) out.push(r);
+        if(r.querySelectorAll&&out.length<MAX_SCAN_PER_SWEEP){
+          var sub=r.querySelectorAll(CANDIDATE_SEL);
+          for(var j=0;j<sub.length&&out.length<MAX_SCAN_PER_SWEEP;j++){
+            if(!visited||!visited.has(sub[j])) out.push(sub[j]);
+          }
         }
-      });
-    });}catch(e){}
+      }
+      return out;
+    }
+    var list=document.querySelectorAll(CANDIDATE_SEL);
+    for(var k=0;k<list.length&&out.length<MAX_SCAN_PER_SWEEP;k++){
+      if(!visited||!visited.has(list[k])) out.push(list[k]);
+    }
+    return out;
   }
 
-  function step3(){
+  function step1(roots){
+    var SELS='[data-ad-unit],[data-google-query-id],iframe[src*="doubleclick"],iframe[src*="googlesyndication"],iframe[src*="adnxs"],iframe[src*="amazon-adsystem"],div[id^="google_ads"]';
+    try{
+      if(roots&&roots.length>0){
+        for(var i=0;i<roots.length;i++){
+          var r=roots[i];
+          if(!r||!r.isConnected||r.nodeType!==1) continue;
+          if(r.matches&&r.matches(SELS)&&!isProtected(r)) hide(r);
+          if(r.querySelectorAll) r.querySelectorAll(SELS).forEach(function(el){if(!isProtected(el))hide(el);});
+        }
+      }else{
+        document.querySelectorAll(SELS).forEach(function(el){if(!isProtected(el))hide(el);});
+      }
+    }catch(e){}
+  }
+
+  function step2(roots){
     if(IS_STREAMING) return;
-    try{document.querySelectorAll('div,section,aside').forEach(function(el){
-      if(el.children.length>6) return;
-      if(isIAB(el)&&hasGambling(el)&&!isProtected(el)) hide(el);
-    });}catch(e){}
+    try{
+      var targets=roots&&roots.length>0?roots:[document];
+      var checkedCount=0;
+      for(var rIdx=0;rIdx<targets.length&&checkedCount<MAX_SCAN_PER_SWEEP;rIdx++){
+        var scope=targets[rIdx];
+        if(!scope||!scope.querySelectorAll) continue;
+        var nodes=scope.querySelectorAll('iframe[src],img[src]');
+        for(var i=0;i<nodes.length&&checkedCount<MAX_SCAN_PER_SWEEP;i++){
+          var el=nodes[i];
+          if(visited&&visited.has(el)) continue;
+          checkedCount++;
+          // Evaluate cheap text/gambling match BEFORE getBoundingClientRect() to avoid forced layout thrashing.
+          if(hasGambling(el)&&isIAB(el)&&!isProtected(el)){
+            var c=el.closest('a')||el;
+            if(!isProtected(c)) hide(c);
+          }
+          if(visited) visited.add(el);
+        }
+      }
+    }catch(e){}
   }
 
-  function step4(){
+  function step3And4(candidates){
     if(IS_STREAMING) return;
-    try{document.querySelectorAll('div,section,aside').forEach(function(el){
-      if(isFixedOverlay(el)&&hasGambling(el)&&!isProtected(el)) hide(el);
-    });}catch(e){}
+    try{
+      for(var i=0;i<candidates.length;i++){
+        var el=candidates[i];
+        if(!el||!el.isConnected) continue;
+        var tag=(el.tagName||'').toUpperCase();
+        if(tag!=='DIV'&&tag!=='SECTION'&&tag!=='ASIDE'&&tag!=='INS') continue;
+        // Cheap gambling keyword check first; only pay layout/computed-style cost on matching nodes.
+        if(hasGambling(el)){
+          if((el.children.length<=6&&isIAB(el))||isFixedOverlay(el)){
+            if(!isProtected(el)) hide(el);
+          }
+        }
+      }
+    }catch(e){}
   }
 
-  function step5(){
+  function step5(roots,candidates){
     if(!AGG||IS_STREAMING) return;
     try{
       var JUDOL_SEL='a[href*="slot"],a[href*="gacor"],a[href*="maxwin"],a[href*="sbobet"],a[href*="judol"],a[href*="judislot"],a[href*="togel"],a[href*="rtp-slot"],a[href*="rtpslot"],a[href*="mahjong-ways"],a[href*="kakek-zeus"],img[src*="slot"],img[src*="gacor"],img[alt*="slot gacor"],img[alt*="judi"]';
-      document.querySelectorAll(JUDOL_SEL).forEach(function(el){
-        if(hasGambling(el)&&!isProtected(el)){
-          var c=el.closest('a')||el;
-          if(!isProtected(c)) hide(c);
-        }
-      });
-      document.querySelectorAll('div,aside,section,ins').forEach(function(el){
-        if(isProtected(el)) return;
+      var scopes=roots&&roots.length>0?roots:[document];
+      for(var sIdx=0;sIdx<scopes.length;sIdx++){
+        var sc=scopes[sIdx];
+        if(!sc||!sc.querySelectorAll) continue;
+        sc.querySelectorAll(JUDOL_SEL).forEach(function(el){
+          if(hasGambling(el)&&!isProtected(el)){
+            var c=el.closest('a')||el;
+            if(!isProtected(c)) hide(c);
+          }
+        });
+      }
+      for(var i=0;i<candidates.length;i++){
+        var el=candidates[i];
+        if(!el||!el.isConnected) continue;
+        var tag=(el.tagName||'').toUpperCase();
+        if(tag!=='DIV'&&tag!=='ASIDE'&&tag!=='SECTION'&&tag!=='INS') continue;
+        if(isProtected(el)) continue;
         var s=window.getComputedStyle(el);
         var z=parseInt(s.zIndex,10)||0;
         if((s.position==='fixed'||s.position==='sticky')&&z>=999){
@@ -2084,27 +2188,47 @@ class AdBlockWebViewClient(
             hide(el);
           }
         }
-      });
+      }
     }catch(e){}
   }
 
-  function runAll(){
-    if(document.hidden) return;
-    step1();step2();step3();step4();step5();
+  function runAll(roots){
+    if(document.hidden||window.__alexAppInBackground===true) return;
+    step1(roots);
+    step2(roots);
+    var candidates=collectCandidates(roots);
+    step3And4(candidates);
+    step5(roots,candidates);
+    if(visited){
+      for(var i=0;i<candidates.length;i++){visited.add(candidates[i]);}
+    }
   }
 
   if(document.readyState==='loading'){
-    document.addEventListener('DOMContentLoaded',runAll,{once:true});
-  }else{runAll();}
+    document.addEventListener('DOMContentLoaded',function(){runAll(null);},{once:true});
+  }else{runAll(null);}
 
   var pending=false;
-  new MutationObserver(function(){
-    if(pending||document.hidden) return;
+  var queuedRoots=[];
+  new MutationObserver(function(muts){
+    if(document.hidden||window.__alexAppInBackground===true) return;
+    for(var i=0;i<muts.length&&queuedRoots.length<24;i++){
+      var an=muts[i].addedNodes;
+      for(var j=0;j<an.length&&queuedRoots.length<24;j++){
+        if(an[j].nodeType===1) queuedRoots.push(an[j]);
+      }
+    }
+    if(pending||queuedRoots.length===0) return;
     pending=true;
     setTimeout(function(){
       var sched=window.requestIdleCallback||function(cb){setTimeout(cb,150);};
-      sched(function(){pending=false;runAll();});
-    },1800);
+      sched(function(){
+        pending=false;
+        var batch=queuedRoots;
+        queuedRoots=[];
+        runAll(batch);
+      });
+    },2500);
   }).observe(document.documentElement,{childList:true,subtree:true});
 })();
         """.trimIndent()

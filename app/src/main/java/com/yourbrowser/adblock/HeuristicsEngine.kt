@@ -121,6 +121,9 @@ object HeuristicsEngine {
         "zoneid="
     )
 
+    private val GAMBLING_HOST_TOKEN_SET: Set<String> = GAMBLING_HOST_TOKENS.toHashSet()
+    private val GAMBLING_HOST_LONG_TOKENS: List<String> = GAMBLING_HOST_TOKENS.filter { it.length >= 6 }
+
     internal fun matchesHostToken(host: String, token: String): Boolean {
         val h = host.lowercase(Locale.US).trim().trim('.')
         val t = token.lowercase(Locale.US).trim().trim('.')
@@ -144,8 +147,22 @@ object HeuristicsEngine {
     fun isGamblingHost(cleanHost: String): Boolean {
         val normalized = cleanHost.lowercase(Locale.US).trim().trimEnd('.').removePrefix("www.")
         if (normalized.isEmpty()) return false
-        for (token in GAMBLING_HOST_TOKENS) {
-            if (matchesHostToken(normalized, token)) return true
+        // Split labels once per host instead of re-splitting for every token in GAMBLING_HOST_TOKENS.
+        val labels = normalized.split('.')
+        for (label in labels) {
+            if (label.isEmpty()) continue
+            if (GAMBLING_HOST_TOKEN_SET.contains(label)) return true
+            val firstDash = label.indexOf('-')
+            if (firstDash != -1) {
+                if (GAMBLING_HOST_TOKEN_SET.contains(label.substring(0, firstDash))) return true
+                val lastDash = label.lastIndexOf('-')
+                if (GAMBLING_HOST_TOKEN_SET.contains(label.substring(lastDash + 1))) return true
+            }
+            if (label.length >= 6) {
+                for (token in GAMBLING_HOST_LONG_TOKENS) {
+                    if (label.contains(token)) return true
+                }
+            }
         }
         return false
     }

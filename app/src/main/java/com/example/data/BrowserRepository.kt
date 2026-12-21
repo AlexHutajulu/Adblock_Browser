@@ -33,6 +33,7 @@ class BrowserRepository(private val dbProvider: () -> AppDatabase) {
 
     suspend fun addHistory(title: String, url: String) = withContext(Dispatchers.IO) {
         if (url.isBlank() || url.startsWith("about:") || url.startsWith("data:")) return@withContext
+        if (url.contains("chromewebstore.google.com/unsupported", ignoreCase = true)) return@withContext
         historyDao.insertHistory(HistoryItem(title = title, url = url))
     }
 

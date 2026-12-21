@@ -1839,6 +1839,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _thirdPartyCookiesBlockedCount.value = settings.thirdPartyCookiesBlockedCount
     }
 
+    fun flushPendingStatsNow() {
+        settings.flushPendingCountersNow()
+    }
+
     fun emergencyPrivacyReset() {
         val existingWebViews = synchronized(sharedWebViewPool) {
             val copy = sharedWebViewPool.values.toList()
@@ -3051,34 +3055,57 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private val _installingChromeStoreExtId = MutableStateFlow<String?>(null)
+    val installingChromeStoreExtId = _installingChromeStoreExtId.asStateFlow()
+
     fun installChromeWebStoreExtension(
         urlOrId: String,
+        enableAfterInstall: Boolean = true,
         onResult: (Result<com.example.manager.BrowserExtension>) -> Unit
     ) {
+        val normalizedStoreId = com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(urlOrId)
+        if (normalizedStoreId != null && _installingChromeStoreExtId.value == normalizedStoreId) {
+            return
+        }
+        _installingChromeStoreExtId.value = normalizedStoreId ?: urlOrId.trim()
         viewModelScope.launch {
-            val res = com.example.manager.BrowserExtensionManager.importExtensionFromUrl(urlOrId)
-            res.onSuccess { rawList ->
-                val installed = rawList
-                    .map { com.example.manager.BrowserExtensionManager.enforceExternalImportSafety(it) }
-                    .firstOrNull { it.id !in com.example.manager.BrowserExtensionManager.BUILT_IN_EXTENSION_IDS }
-                if (installed == null) {
-                    onResult(Result.failure(IllegalArgumentException("Paket ekstensi Chrome Web Store tidak valid")))
-                    return@onSuccess
+            try {
+                val res = com.example.manager.BrowserExtensionManager.importExtensionFromUrl(urlOrId)
+                res.onSuccess { rawList ->
+                    val safeExt = rawList
+                        .map { com.example.manager.BrowserExtensionManager.enforceExternalImportSafety(it) }
+                        .firstOrNull { it.id !in com.example.manager.BrowserExtensionManager.BUILT_IN_EXTENSION_IDS }
+                    if (safeExt == null) {
+                        onResult(Result.failure(IllegalArgumentException("Paket ekstensi Chrome Web Store tidak valid")))
+                        return@onSuccess
+                    }
+                    // User explicitly triggered install from Chrome Web Store: activate & pin on toolbar immediately
+                    // while still keeping allowInPrivate = false and full ML-DSA-87 signing on save.
+                    val installed = if (enableAfterInstall) {
+                        safeExt.copy(isEnabled = true, isPinnedToToolbar = true, allowInPrivate = false)
+                    } else {
+                        safeExt
+                    }
+                    val map = _extensions.value.associateBy { it.id }.toMutableMap()
+                    map[installed.id] = installed
+                    val updated = map.values.toList()
+                    com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)
+                    _extensions.value = updated
+                    onResult(Result.success(installed))
+                }.onFailure { err ->
+                    onResult(Result.failure(err))
                 }
-                val map = _extensions.value.associateBy { it.id }.toMutableMap()
-                map[installed.id] = installed
-                val updated = map.values.toList()
-                com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)
-                _extensions.value = updated
-                onResult(Result.success(installed))
-            }.onFailure { err ->
-                onResult(Result.failure(err))
+            } finally {
+                _installingChromeStoreExtId.value = null
             }
         }
     }
 
     fun openChromeWebStore() {
         _showExtensionsHub.value = false
+        if (_displayMode.value == DisplayMode.MOBILE) {
+            setDisplayMode(DisplayMode.DESKTOP)
+        }
         navigateTo(com.example.manager.ChromeWebStoreSupport.CHROME_WEB_STORE_HOME_URL)
     }
 
@@ -3129,6 +3156,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         exitVideoFullscreenCallback = null
         closeAllPrivateTabs()
         flushTabPersistenceNow()
+        flushPendingStatsNow()
         val remaining = synchronized(sharedWebViewPool) {
             val copy = sharedWebViewPool.values.toList()
             sharedWebViewPool.clear()

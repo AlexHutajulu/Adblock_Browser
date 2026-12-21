@@ -135,9 +135,19 @@ object BrowserExtensionManager {
                             }
                         } catch (e) {}
                     }
-                    function scheduleCheck() {
-                        if (pendingTimer || document.hidden) return;
-                        pendingTimer = setTimeout(checkSkip, 400);
+                    function scheduleCheck(muts) {
+                        if (pendingTimer || document.hidden || window.__alexAppInBackground === true) return;
+                        if (Array.isArray(muts)) {
+                            var hasEl = false;
+                            for (var m = 0; m < muts.length && !hasEl; m++) {
+                                var an = muts[m].addedNodes;
+                                for (var j = 0; j < an.length; j++) {
+                                    if (an[j].nodeType === 1) { hasEl = true; break; }
+                                }
+                            }
+                            if (!hasEl) return;
+                        }
+                        pendingTimer = setTimeout(checkSkip, 1000);
                     }
                     if (typeof MutationObserver === 'function' && document.documentElement) {
                         new MutationObserver(scheduleCheck).observe(document.documentElement, { childList: true, subtree: true });
@@ -1347,9 +1357,9 @@ object BrowserExtensionManager {
                 .dns(FilterListManager.SAFE_PUBLIC_DNS)
                 .followRedirects(false)
                 .followSslRedirects(false)
-                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS),
+                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS),
             forceStrictTls13 = false
         ).build()
     }
@@ -1405,7 +1415,7 @@ object BrowserExtensionManager {
                     val request = okhttp3.Request.Builder()
                         .url(currentUrl)
                         .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-                        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
                         .get()
                         .build()
 

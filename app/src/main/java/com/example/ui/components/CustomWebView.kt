@@ -246,7 +246,9 @@ fun CustomWebView(
         )
     }
 
-    LaunchedEffect(tab.id, tab.url, preventWebRtcLeak, strictWebRtcMode, adBlockDisabledDomains, crashRecoveryCounter) {
+    val currentTabHost = remember(tab.url) { safeHost(tab.url) }
+
+    LaunchedEffect(tab.id, currentTabHost, preventWebRtcLeak, strictWebRtcMode, adBlockDisabledDomains, crashRecoveryCounter) {
         val webView = webViewPool[tab.id] ?: return@LaunchedEffect
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
             updateWebRtcDocStartScript(
@@ -255,7 +257,7 @@ fun CustomWebView(
                 strictWebRtcMode = strictWebRtcMode
             )
         }
-        val host = safeHost(tab.url)
+        val host = currentTabHost
         val isWhitelisted = isHostInSet(host, adBlockDisabledDomains)
         val effectivePrevent = preventWebRtcLeak && !isWhitelisted
         val effectiveStrict = effectivePrevent && strictWebRtcMode
@@ -268,9 +270,9 @@ fun CustomWebView(
         }
     }
 
-    LaunchedEffect(tab.id, tab.url, displayMode, privacyShieldMode, adBlockDisabledDomains, crashRecoveryCounter) {
+    LaunchedEffect(tab.id, currentTabHost, displayMode, privacyShieldMode, adBlockDisabledDomains, crashRecoveryCounter) {
         val webView = webViewPool[tab.id] ?: return@LaunchedEffect
-        val host = safeHost(tab.url)
+        val host = currentTabHost
         val isWhitelisted = isHostInSet(host, adBlockDisabledDomains)
         val isAfpBypass = com.example.manager.SecurityGuardEngine.isAfpBypassDomain(host)
         val isCriticalHost = com.example.manager.SecurityGuardEngine.isCriticalProtectedHost(tab.url)
@@ -308,6 +310,15 @@ fun CustomWebView(
                 }
                 (wv.context as? android.content.MutableContextWrapper)?.baseContext = appCtx
                 (wv.parent as? ViewGroup)?.removeView(wv)
+                val latestTab = viewModel.tabs.value.find { it.id == tab.id }
+                val keepAudioAlive = viewModel.backgroundPlaybackEnabled.value && (
+                    latestTab?.isPlayingAudio == true ||
+                        (com.example.manager.BackgroundMediaController.isPlayingOrInTransitionGrace() &&
+                            com.example.manager.BackgroundMediaController.getActiveMediaWebView() === wv)
+                    )
+                if (!keepAudioAlive) {
+                    try { wv.onPause() } catch (_: Throwable) {}
+                }
             }
         }
     }
@@ -387,7 +398,11 @@ fun CustomWebView(
 
                         override fun onWindowVisibilityChanged(visibility: Int) {
                             val currentTabState = viewModel.tabs.value.find { it.id == tab.id }
+                            val isActiveGraceMedia = viewModel.backgroundPlaybackEnabled.value &&
+                                com.example.manager.BackgroundMediaController.isPlayingOrInTransitionGrace() &&
+                                com.example.manager.BackgroundMediaController.getActiveMediaWebView() === this
                             val keepAliveInBg = (viewModel.backgroundPlaybackEnabled.value && currentTabState?.isPlayingAudio == true) ||
+                                isActiveGraceMedia ||
                                 (viewModel.isPipMode.value && viewModel.activeTabId.value == tab.id)
                             if (visibility != android.view.View.VISIBLE && keepAliveInBg) {
                                 // Keep Chromium treating the view as visible only while this tab plays audio or is in PiP.
@@ -399,7 +414,11 @@ fun CustomWebView(
 
                         override fun onVisibilityChanged(changedView: android.view.View, visibility: Int) {
                             val currentTabState = viewModel.tabs.value.find { it.id == tab.id }
+                            val isActiveGraceMedia = viewModel.backgroundPlaybackEnabled.value &&
+                                com.example.manager.BackgroundMediaController.isPlayingOrInTransitionGrace() &&
+                                com.example.manager.BackgroundMediaController.getActiveMediaWebView() === this
                             val keepAliveInBg = (viewModel.backgroundPlaybackEnabled.value && currentTabState?.isPlayingAudio == true) ||
+                                isActiveGraceMedia ||
                                 (viewModel.isPipMode.value && viewModel.activeTabId.value == tab.id)
                             if (visibility != android.view.View.VISIBLE && keepAliveInBg) {
                                 // Keep Chromium renderer active only while this tab plays audio or is in PiP.
@@ -504,12 +523,18 @@ fun CustomWebView(
                             Log.w(TAG, "Safe Browsing is not supported on this device")
                         }
 
-                        if (viewModel.displayMode.value != DisplayMode.MOBILE) {
+                        val wantsInitialDesktop = viewModel.displayMode.value != DisplayMode.MOBILE
+                        if (wantsInitialDesktop) {
                             userAgentString = rememberedDesktopUserAgent
                             textZoom = viewModel.desktopZoomScale.value.coerceIn(50, 200)
                         } else {
                             textZoom = 100
                         }
+                        applyDesktopUserAgentMetadata(
+                            webSettings = this,
+                            wantsDesktop = wantsInitialDesktop,
+                            desktopUserAgent = rememberedDesktopUserAgent
+                        )
                     }
 
                     val cookieManager = resolveCookieManagerForTab(this, tab.isPrivate)
@@ -569,6 +594,7 @@ fun CustomWebView(
                         @Volatile private var lastAudioStateTimestamp = 0L
                         @Volatile private var lastWebRtcToastTimestamp = 0L
                         @Volatile private var lastBlobDownloadTimestamp = 0L
+                        @Volatile private var lastCwsInstallTimestamp = 0L
                         val pendingBlobDownloadTokens = java.util.concurrent.ConcurrentHashMap<String, BlobDownloadExpectation>()
 
                         fun openUrlInNewTab(url: String) {
@@ -743,6 +769,60 @@ fun CustomWebView(
                             }
                         }
 
+                        fun installChromeStoreExtension(rawExtId: String, originHost: String) {
+                            if (originHost != "chromewebstore.google.com" && originHost != "chrome.google.com") {
+                                Log.w(TAG, "Blocked installChromeStoreExtension from non-store origin: $originHost")
+                                return
+                            }
+                            if (viewModel.activeTabId.value != tab.id) return
+                            val now = System.currentTimeMillis()
+                            if ((now - lastUserGestureTimestamp.get()) > 5_000L) {
+                                Log.w(TAG, "Blocked installChromeStoreExtension without recent user gesture")
+                                return
+                            }
+                            if (now - lastCwsInstallTimestamp < 2_000L) return
+                            val cleanId = com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(rawExtId)
+                                ?: com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(currentPageUrlRef.get())
+                                ?: return
+                            lastCwsInstallTimestamp = now
+                            val wvRef = java.lang.ref.WeakReference(this@apply)
+                            mainHandler.post {
+                                val alreadyInstalled = viewModel.extensions.value.any { it.chromeStoreId == cleanId }
+                                if (alreadyInstalled) {
+                                    viewModel.setExtensionsHubVisible(true)
+                                    return@post
+                                }
+                                android.widget.Toast.makeText(
+                                    appContext,
+                                    appContext.getString(R.string.ext_cws_banner_install) + "...",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                                viewModel.installChromeWebStoreExtension(cleanId, enableAfterInstall = true) { res ->
+                                    res.onSuccess { installed ->
+                                        android.widget.Toast.makeText(
+                                            appContext,
+                                            appContext.getString(R.string.ext_cws_installed_toast, installed.name),
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                        wvRef.get()?.evaluateJavascript(
+                                            "if(window.__alexMarkCwsInstalled){window.__alexMarkCwsInstalled('$cleanId', true);}",
+                                            null
+                                        )
+                                    }.onFailure { err ->
+                                        android.widget.Toast.makeText(
+                                            appContext,
+                                            appContext.getString(R.string.ext_cws_install_failed_toast, err.message ?: ""),
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                        wvRef.get()?.evaluateJavascript(
+                                            "if(window.__alexMarkCwsInstalled){window.__alexMarkCwsInstalled('$cleanId', false);}",
+                                            null
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         fun downloadVerifiedBlob(blobUrl: String, dataUri: String, fileName: String, mimeType: String, token: String) {
                             val now = System.currentTimeMillis()
                             if (now - lastBlobDownloadTimestamp < 1000L) return
@@ -842,6 +922,10 @@ fun CustomWebView(
                                 a.optString(0), a.optString(1), a.optString(2)
                             )
                             "onWebRtcBlocked" -> alexNativeBridge.onWebRtcBlocked(a.optString(0).take(2048))
+                            "installChromeStoreExtension" -> alexNativeBridge.installChromeStoreExtension(
+                                a.optString(0).take(128),
+                                call.originHost
+                            )
                             "downloadVerifiedBlob" -> alexNativeBridge.downloadVerifiedBlob(
                                 a.optString(0), a.optString(1), a.optString(2).take(255), a.optString(3).take(255), a.optString(4)
                             )
@@ -875,6 +959,11 @@ fun CustomWebView(
                                 preventWebRtcLeak = viewModel.preventWebRtcLeak.value,
                                 strictWebRtcMode = viewModel.strictWebRtcMode.value
                             )
+                            updateDesktopCompatDocStartScript(
+                                webView = this,
+                                wantsDesktop = viewModel.displayMode.value != DisplayMode.MOBILE,
+                                desktopUserAgent = rememberedDesktopUserAgent
+                            )
                         } catch (_: Exception) {}
                     }
 
@@ -891,6 +980,7 @@ fun CustomWebView(
                         @Volatile private var lastAlexShieldWhitelist: Set<String> = emptySet()
                         @Volatile private var lastTrackerEnabled: Boolean? = null
                         @Volatile private var lastStreamingBoost: Boolean? = null
+                        private val chromeWebStoreRetried = java.util.concurrent.atomic.AtomicBoolean(false)
                         private val stateLock = Any()
 
                         private fun syncAlexShieldV5State(syncZapperRules: Boolean = false) {
@@ -1061,6 +1151,10 @@ fun CustomWebView(
 
                         override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                             super.doUpdateVisitedHistory(view, url, isReload)
+                            if (!url.isNullOrBlank() && url != "about:blank") {
+                                currentPageUrlRef.set(url)
+                                viewModel.updateTabUrl(tab.id, url)
+                            }
                             viewModel.updateTabNavigation(
                                 tabId = tab.id,
                                 canBack = view?.canGoBack() ?: false,
@@ -1543,6 +1637,26 @@ fun CustomWebView(
                             if (request.isForMainFrame) {
                                 val targetHost = com.example.manager.SecurityGuardEngine.extractHost(url)
                                 val isTrustedHost = com.example.manager.SecurityGuardEngine.isHostUserTrusted(appContext, targetHost)
+
+                                // Recover from cached /unsupported redirect on Chrome Web Store when Desktop Mode is active.
+                                if (viewModel.displayMode.value != DisplayMode.MOBILE &&
+                                    targetHost == "chromewebstore.google.com" &&
+                                    url.contains("/unsupported", ignoreCase = true) &&
+                                    chromeWebStoreRetried.compareAndSet(false, true)
+                                ) {
+                                    view?.let { wv ->
+                                        wv.settings.userAgentString = rememberedDesktopUserAgent
+                                        applyDesktopUserAgentMetadata(wv.settings, true, rememberedDesktopUserAgent)
+                                        wv.loadUrl(
+                                            com.example.manager.ChromeWebStoreSupport.CHROME_WEB_STORE_HOME_URL,
+                                            buildNavigationHeaders(viewModel.dataSaverEnabled.value)
+                                        )
+                                    }
+                                    return true
+                                }
+                                if (targetHost == "chromewebstore.google.com" && !url.contains("/unsupported", ignoreCase = true)) {
+                                    chromeWebStoreRetried.set(false)
+                                }
 
                                 if (viewModel.httpsOnlyMode.value && !isTrustedHost && url.startsWith("http://", ignoreCase = true)) {
                                     val upgraded = com.example.manager.SecurityGuardEngine.upgradeUrlIfHttpsOnly(url, true)
@@ -2298,6 +2412,19 @@ fun CustomWebView(
             webView.settings.textZoom = targetTextZoom
         }
 
+        applyDesktopUserAgentMetadata(
+            webSettings = webView.settings,
+            wantsDesktop = wantsDesktop,
+            desktopUserAgent = desktopUserAgent
+        )
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            updateDesktopCompatDocStartScript(
+                webView = webView,
+                wantsDesktop = wantsDesktop,
+                desktopUserAgent = desktopUserAgent
+            )
+        }
+
         if (wantsDesktop && !isCurrentlyDesktop) {
             webView.settings.userAgentString = desktopUserAgent
             webView.settings.useWideViewPort = true
@@ -2307,7 +2434,14 @@ fun CustomWebView(
 
             val currentUrl = webView.url
             if (!currentUrl.isNullOrBlank() && currentUrl != "about:blank") {
-                webView.reload()
+                if (currentUrl.contains("chromewebstore.google.com/unsupported", ignoreCase = true)) {
+                    webView.loadUrl(
+                        com.example.manager.ChromeWebStoreSupport.CHROME_WEB_STORE_HOME_URL,
+                        buildNavigationHeaders(viewModel.dataSaverEnabled.value)
+                    )
+                } else {
+                    webView.reload()
+                }
             }
         } else if (!wantsDesktop && isCurrentlyDesktop) {
             webView.settings.userAgentString = null
@@ -2630,6 +2764,226 @@ private val clientSecurityScriptHandlers = java.util.WeakHashMap<WebView, androi
 private val clientSecurityScriptStates = java.util.WeakHashMap<WebView, Triple<Boolean, Boolean, Boolean>>()
 private val webRtcScriptHandlers = java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>()
 private val webRtcScriptStates = java.util.WeakHashMap<WebView, Pair<Boolean, Boolean>>()
+private val desktopCompatScriptHandlers = java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>()
+private val desktopCompatScriptStates = java.util.WeakHashMap<WebView, Boolean>()
+
+private fun applyDesktopUserAgentMetadata(
+    webSettings: WebSettings,
+    wantsDesktop: Boolean,
+    desktopUserAgent: String
+) {
+    if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
+        return
+    }
+    try {
+        if (wantsDesktop) {
+            val fullVer = Regex("Chrome/([0-9.]+)").find(desktopUserAgent)?.groupValues?.getOrNull(1) ?: "134.0.0.0"
+            val majorVer = fullVer.substringBefore('.').ifBlank { "134" }
+            val brands = listOf(
+                androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+                    .setBrand("Chromium")
+                    .setMajorVersion(majorVer)
+                    .setFullVersion(fullVer)
+                    .build(),
+                androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+                    .setBrand("Google Chrome")
+                    .setMajorVersion(majorVer)
+                    .setFullVersion(fullVer)
+                    .build(),
+                androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+                    .setBrand("Not:A-Brand")
+                    .setMajorVersion("24")
+                    .setFullVersion("24.0.0.0")
+                    .build()
+            )
+            val metadata = androidx.webkit.UserAgentMetadata.Builder()
+                .setBrandVersionList(brands)
+                .setFullVersion(fullVer)
+                .setPlatform("Linux")
+                .setPlatformVersion("6.8.0")
+                .setArchitecture("x86")
+                .setModel("")
+                .setMobile(false)
+                .setBitness(64)
+                .setWow64(false)
+                .build()
+            androidx.webkit.WebSettingsCompat.setUserAgentMetadata(webSettings, metadata)
+        } else {
+            androidx.webkit.WebSettingsCompat.setUserAgentMetadata(
+                webSettings,
+                androidx.webkit.UserAgentMetadata.Builder().build()
+            )
+        }
+    } catch (_: Throwable) {}
+}
+
+internal fun buildDesktopCompatDocStartScript(desktopUserAgent: String): String {
+    val fullVer = Regex("Chrome/([0-9.]+)").find(desktopUserAgent)?.groupValues?.getOrNull(1) ?: "134.0.0.0"
+    val majorVer = fullVer.substringBefore('.').ifBlank { "134" }
+    val quotedMajor = org.json.JSONObject.quote(majorVer)
+    val quotedFull = org.json.JSONObject.quote(fullVer)
+    return """
+(function() {
+    try {
+        if (window.__alexDesktopCompatInstalled) return;
+        window.__alexDesktopCompatInstalled = true;
+        var major = $quotedMajor;
+        var full = $quotedFull;
+        var brands = [
+            { brand: 'Chromium', version: major },
+            { brand: 'Google Chrome', version: major },
+            { brand: 'Not:A-Brand', version: '24' }
+        ];
+        var fullVersionList = [
+            { brand: 'Chromium', version: full },
+            { brand: 'Google Chrome', version: full },
+            { brand: 'Not:A-Brand', version: '24.0.0.0' }
+        ];
+        var desktopUaData = {
+            brands: brands,
+            mobile: false,
+            platform: 'Linux',
+            getHighEntropyValues: function(hints) {
+                return Promise.resolve({
+                    architecture: 'x86',
+                    bitness: '64',
+                    brands: brands,
+                    formFactors: ['Desktop'],
+                    fullVersionList: fullVersionList,
+                    mobile: false,
+                    model: '',
+                    platform: 'Linux',
+                    platformVersion: '6.8.0',
+                    uaFullVersion: full,
+                    wow64: false
+                });
+            },
+            toJSON: function() {
+                return { brands: brands, mobile: false, platform: 'Linux' };
+            }
+        };
+        try {
+            Object.defineProperty(Navigator.prototype, 'userAgentData', {
+                get: function() { return desktopUaData; },
+                configurable: true
+            });
+        } catch (e) {}
+        try {
+            Object.defineProperty(Navigator.prototype, 'platform', {
+                get: function() { return 'Linux x86_64'; },
+                configurable: true
+            });
+        } catch (e) {}
+        var host = (location && location.hostname) ? location.hostname.toLowerCase() : '';
+        if (host === 'chromewebstore.google.com' || host === 'chrome.google.com') {
+            try {
+                Object.defineProperty(Navigator.prototype, 'maxTouchPoints', {
+                    get: function() { return 0; },
+                    configurable: true
+                });
+            } catch (e) {}
+            try {
+                if (!window.chrome) {
+                    Object.defineProperty(window, 'chrome', {
+                        value: { app: { isInstalled: false }, runtime: {} },
+                        writable: true,
+                        configurable: true
+                    });
+                }
+            } catch (e) {}
+            var extractStoreId = function() {
+                try {
+                    var m = (location.pathname || '').match(/\/detail\/(?:[^\/]+\/)?([a-p]{32})(?:\/|$)/i);
+                    return m ? m[1].toLowerCase() : '';
+                } catch (e) { return ''; }
+            };
+            var lastClickedCwsBtn = null;
+            window.__alexMarkCwsInstalled = function(id, success) {
+                try {
+                    if (lastClickedCwsBtn && lastClickedCwsBtn.isConnected) {
+                        var labelNode = lastClickedCwsBtn.querySelector('span') || lastClickedCwsBtn;
+                        if (success) {
+                            labelNode.textContent = 'Terpasang di Browser';
+                            lastClickedCwsBtn.setAttribute('data-alex-installed', '1');
+                        } else if (lastClickedCwsBtn.getAttribute('data-alex-orig-label')) {
+                            labelNode.textContent = lastClickedCwsBtn.getAttribute('data-alex-orig-label');
+                        }
+                        lastClickedCwsBtn.removeAttribute('data-alex-installing');
+                    }
+                } catch (e) {}
+            };
+            document.addEventListener('click', function(ev) {
+                try {
+                    var extId = extractStoreId();
+                    if (!extId) return;
+                    var target = ev.target;
+                    var btn = target && target.closest ? target.closest('button, [role="button"]') : null;
+                    if (!btn) return;
+                    var txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+                    if (!txt || txt.length > 48) return;
+                    var isAddAction = (
+                        txt.indexOf('add to chrome') !== -1 ||
+                        txt.indexOf('tambahkan ke chrome') !== -1 ||
+                        txt.indexOf('add extension') !== -1 ||
+                        txt.indexOf('tambahkan ekstensi') !== -1 ||
+                        txt === 'install' ||
+                        txt === 'pasang'
+                    );
+                    var isExcluded = (
+                        txt.indexOf('remove') !== -1 ||
+                        txt.indexOf('hapus') !== -1 ||
+                        txt.indexOf('get chrome') !== -1 ||
+                        txt.indexOf('dapatkan chrome') !== -1
+                    );
+                    if (isAddAction && !isExcluded &&
+                        window.AlexBrowserNative &&
+                        typeof window.AlexBrowserNative.installChromeStoreExtension === 'function'
+                    ) {
+                        ev.preventDefault();
+                        ev.stopImmediatePropagation();
+                        if (btn.getAttribute('data-alex-installing') === '1') return;
+                        btn.setAttribute('data-alex-installing', '1');
+                        var labelNode = btn.querySelector('span') || btn;
+                        if (!btn.getAttribute('data-alex-orig-label')) {
+                            btn.setAttribute('data-alex-orig-label', labelNode.textContent || '');
+                        }
+                        labelNode.textContent = 'Memasang...';
+                        lastClickedCwsBtn = btn;
+                        window.AlexBrowserNative.installChromeStoreExtension(extId);
+                    }
+                } catch (e) {}
+            }, true);
+        }
+    } catch (e) {}
+})();
+    """.trimIndent()
+}
+
+private fun updateDesktopCompatDocStartScript(
+    webView: WebView,
+    wantsDesktop: Boolean,
+    desktopUserAgent: String
+) {
+    try {
+        synchronized(desktopCompatScriptHandlers) {
+            if (desktopCompatScriptStates[webView] == wantsDesktop) {
+                if (!wantsDesktop || desktopCompatScriptHandlers.containsKey(webView)) {
+                    return
+                }
+            }
+            desktopCompatScriptHandlers.remove(webView)?.remove()
+            if (wantsDesktop) {
+                val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    buildDesktopCompatDocStartScript(desktopUserAgent),
+                    setOf("*")
+                )
+                desktopCompatScriptHandlers[webView] = handler
+            }
+            desktopCompatScriptStates[webView] = wantsDesktop
+        }
+    } catch (_: Throwable) {}
+}
 
 private fun updateBackgroundPlaybackDocStartScript(webView: WebView, enabled: Boolean) {
     try {
@@ -2728,6 +3082,10 @@ internal fun buildBackgroundPlaybackSyncScript(enabled: Boolean): String = """
 internal fun buildBackgroundTransitionResumeScript(): String = """
 (function() {
     try {
+        window.__alexAppInBackground = true;
+        if (typeof window.__alexSyncDolbyBackgroundState === 'function') {
+            window.__alexSyncDolbyBackgroundState(true);
+        }
         if (window.__alexBgPlaybackEnabled !== true) return;
         window.__alexBgTransitionUntil = Date.now() + 1200;
         document.querySelectorAll('video, audio').forEach(function(v) {
@@ -2736,6 +3094,17 @@ internal fun buildBackgroundTransitionResumeScript(): String = """
                 if (p && typeof p.catch === 'function') p.catch(function() {});
             }
         });
+    } catch (e) {}
+})();
+""".trimIndent()
+
+internal fun buildAppForegroundResumeScript(): String = """
+(function() {
+    try {
+        window.__alexAppInBackground = false;
+        if (typeof window.__alexSyncDolbyBackgroundState === 'function') {
+            window.__alexSyncDolbyBackgroundState(false);
+        }
     } catch (e) {}
 })();
 """.trimIndent()
@@ -2755,6 +3124,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
     if (window.__alexBgVisibilitySpoofed) return;
     window.__alexBgVisibilitySpoofed = true;
     window.__alexHasActiveMedia = false;
+    window.__alexMediaGraceUntil = 0;
     try {
         var docProto = (typeof Document !== 'undefined' && Document.prototype) ? Document.prototype : null;
         var origVisDesc = docProto ? Object.getOwnPropertyDescriptor(docProto, 'visibilityState') : null;
@@ -2766,11 +3136,13 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             : (typeof document.hasFocus === 'function' ? document.hasFocus : null);
 
         // Only spoof page visibility when background playback is enabled AND media is actively playing
-        // (or during a brief transition window), so idle tabs pause timers/observers and save battery.
+        // (or during a brief track-switch / transition window), so idle tabs pause timers/observers and save battery.
         var shouldSpoofVisibility = function() {
             if (window.__alexBgPlaybackEnabled === true) {
                 if (window.__alexHasActiveMedia === true) return true;
-                return typeof window.__alexBgTransitionUntil === 'number' && Date.now() < window.__alexBgTransitionUntil;
+                var now = Date.now();
+                if (typeof window.__alexBgTransitionUntil === 'number' && now < window.__alexBgTransitionUntil) return true;
+                return typeof window.__alexMediaGraceUntil === 'number' && now < window.__alexMediaGraceUntil;
             }
             return false;
         };
@@ -2879,17 +3251,29 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             }
             setInterval(function() {
                 if (window.__alexBgPlaybackEnabled === true && window.__alexHasActiveMedia === true) {
-                    try { window._lact = Date.now(); } catch (e) {}
+                    try {
+                        window._lact = Date.now();
+                        // Dismiss YouTube's "Video paused. Continue watching?" idle modal in background playback.
+                        var confirmBtn = document.querySelector(
+                            'yt-confirm-dialog-renderer #confirm-button button, ' +
+                            'yt-confirm-dialog-renderer #confirm-button, ' +
+                            'tp-yt-paper-dialog yt-button-renderer#confirm-button'
+                        );
+                        if (confirmBtn && confirmBtn.offsetParent !== null) {
+                            confirmBtn.click();
+                        }
+                    } catch (e) {}
                 }
             }, 25000);
         }
 
-        // Track active media state; only rescue pauses during an explicit background transition.
+        // Track active media state; keep a 12s grace window on track-end/buffering so playlists auto-advance in background.
         document.addEventListener('play', function(e) {
             var v = e && e.target;
             if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO')) {
                 window.__alexExplicitMediaPause = false;
                 window.__alexHasActiveMedia = true;
+                window.__alexMediaGraceUntil = 0;
                 v.__alexKeepPlaying = true;
             }
         }, true);
@@ -2898,12 +3282,22 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO')) {
                 window.__alexExplicitMediaPause = false;
                 window.__alexHasActiveMedia = true;
+                window.__alexMediaGraceUntil = 0;
                 v.__alexKeepPlaying = true;
+            }
+        }, true);
+        document.addEventListener('waiting', function(e) {
+            var v = e && e.target;
+            if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO') && v.__alexKeepPlaying && window.__alexExplicitMediaPause !== true) {
+                window.__alexMediaGraceUntil = Date.now() + 12000;
             }
         }, true);
         document.addEventListener('ended', function(e) {
             var v = e && e.target;
             if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO')) {
+                if (window.__alexBgPlaybackEnabled === true && v.__alexKeepPlaying && window.__alexExplicitMediaPause !== true) {
+                    window.__alexMediaGraceUntil = Date.now() + 12000;
+                }
                 v.__alexKeepPlaying = false;
                 refreshHasActiveMedia();
             }
@@ -2912,6 +3306,9 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             var v = e && e.target;
             if (!v || (v.tagName !== 'VIDEO' && v.tagName !== 'AUDIO')) return;
             if (v.ended || window.__alexExplicitMediaPause === true) {
+                if (window.__alexExplicitMediaPause === true) {
+                    window.__alexMediaGraceUntil = 0;
+                }
                 v.__alexKeepPlaying = false;
                 window.__alexExplicitMediaPause = false;
                 refreshHasActiveMedia();
@@ -2979,6 +3376,10 @@ fun WebView.safeDestroy() {
         synchronized(webRtcScriptHandlers) {
             webRtcScriptHandlers.remove(this)?.remove()
             webRtcScriptStates.remove(this)
+        }
+        synchronized(desktopCompatScriptHandlers) {
+            desktopCompatScriptHandlers.remove(this)?.remove()
+            desktopCompatScriptStates.remove(this)
         }
         webChromeClient = null
         loadUrl("about:blank")

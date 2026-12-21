@@ -217,7 +217,7 @@ fun PasswordVaultDialog(
         onDismissRequest = closeVault,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
+            decorFitsSystemWindows = true,
             securePolicy = vaultSecurePolicy
         )
     ) {
@@ -226,9 +226,10 @@ fun PasswordVaultDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding(),
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets.navigationBars.union(WindowInsets.ime),
             topBar = {
                 TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     title = {
                         Column {
                             Text(
@@ -264,6 +265,9 @@ fun PasswordVaultDialog(
                             editingEntry = null
                             showEditorDialog = true
                         },
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(bottom = 12.dp, end = 4.dp),
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ) {
@@ -813,7 +817,7 @@ private fun PasswordEditorDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
+            decorFitsSystemWindows = true,
             securePolicy = securePolicy
         )
     ) {

@@ -275,10 +275,14 @@ fun BrowserScreen(
         previousAppPaused = isAppPaused
 
         val snapshot = synchronized(webViewPool) { webViewPool.entries.toList() }
+        val activeMediaWv = com.example.manager.BackgroundMediaController.getActiveMediaWebView()
+        val inMediaTransitionGrace = backgroundPlaybackEnabled &&
+            com.example.manager.BackgroundMediaController.isPlayingOrInTransitionGrace()
         snapshot.forEach { (id, wv) ->
             val tabObj = tabs.find { it.id == id }
-            // Keep a background WebView awake ONLY if it is actively playing audio (with bg playback enabled) or in PiP.
+            // Keep a background WebView awake ONLY if it is actively playing audio (or in brief track-switch grace) or in PiP.
             val keepAlive = (backgroundPlaybackEnabled && tabObj?.isPlayingAudio == true) ||
+                (inMediaTransitionGrace && wv === activeMediaWv) ||
                 (isPipMode && id == activeTabId)
 
             if ((id == activeTabId && !isAppPaused) || keepAlive) {
@@ -302,7 +306,7 @@ fun BrowserScreen(
         }
 
         // Pause global WebView timers whenever the app is paused and no tab is actively playing media or in PiP.
-        val shouldKeepTimersAlive = (backgroundPlaybackEnabled && anyAudioPlaying) || isPipMode
+        val shouldKeepTimersAlive = (backgroundPlaybackEnabled && (anyAudioPlaying || inMediaTransitionGrace)) || isPipMode
         if (isAppPaused && !shouldKeepTimersAlive) {
             try {
                 (webViewPool[activeTabId] ?: snapshot.firstOrNull()?.value)?.pauseTimers()
@@ -597,10 +601,11 @@ fun BrowserScreen(
                         com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(activeTab.url)
                     }
                     val installedExts by viewModel.extensions.collectAsState()
+                    val installingStoreExtId by viewModel.installingChromeStoreExtId.collectAsState()
                     val alreadyInstalledStoreExt = remember(detectedStoreExtId, installedExts) {
                         detectedStoreExtId != null && installedExts.any { it.chromeStoreId == detectedStoreExtId }
                     }
-                    var isInstallingStoreExt by remember(detectedStoreExtId) { mutableStateOf(false) }
+                    val isInstallingStoreExt = detectedStoreExtId != null && installingStoreExtId == detectedStoreExtId
 
                     Column(modifier = Modifier.fillMaxWidth()) {
                         if (detectedStoreExtId != null) {
@@ -611,16 +616,13 @@ fun BrowserScreen(
                                     if (alreadyInstalledStoreExt) {
                                         viewModel.setExtensionsHubVisible(true)
                                     } else if (!isInstallingStoreExt) {
-                                        isInstallingStoreExt = true
-                                        viewModel.installChromeWebStoreExtension(detectedStoreExtId) { res ->
-                                            isInstallingStoreExt = false
+                                        viewModel.installChromeWebStoreExtension(detectedStoreExtId, enableAfterInstall = true) { res ->
                                             res.onSuccess { installed ->
                                                 Toast.makeText(
                                                     context,
                                                     context.getString(R.string.ext_cws_installed_toast, installed.name),
                                                     Toast.LENGTH_LONG
                                                 ).show()
-                                                viewModel.setExtensionsHubVisible(true)
                                             }.onFailure { err ->
                                                 Toast.makeText(
                                                     context,
@@ -824,16 +826,17 @@ fun BrowserScreen(
                                 activeTab.url.isNotBlank() &&
                                 activeTab.url != "about:blank"
 
+                            val activeMediaWv = com.example.manager.BackgroundMediaController.getActiveMediaWebView()
+                            val isMediaGraceActive = backgroundPlaybackEnabled &&
+                                com.example.manager.BackgroundMediaController.isPlayingOrInTransitionGrace()
                             val mountedWebTabs = tabs.filter { tabItem ->
                                 tabItem.url.isNotBlank() &&
                                     tabItem.url != "about:blank" &&
                                     !tabItem.isSuspended &&
                                     (tabItem.id == activeTab.id ||
-                                        tabItem.isPlayingAudio ||
                                         (backgroundPlaybackEnabled && (
-                                            webViewPool.containsKey(tabItem.id) ||
-                                                tabItem.url.contains("youtube.com", ignoreCase = true) ||
-                                                tabItem.url.contains("youtu.be", ignoreCase = true)
+                                            tabItem.isPlayingAudio ||
+                                                (isMediaGraceActive && activeMediaWv != null && webViewPool[tabItem.id] === activeMediaWv)
                                             )))
                             }
 
@@ -4440,16 +4443,17 @@ fun DesktopBrowserLayout(
                         activeTab.url.isNotBlank() &&
                         activeTab.url != "about:blank"
 
+                    val activeDesktopMediaWv = com.example.manager.BackgroundMediaController.getActiveMediaWebView()
+                    val isDesktopMediaGraceActive = backgroundPlaybackEnabledDesktop &&
+                        com.example.manager.BackgroundMediaController.isPlayingOrInTransitionGrace()
                     val mountedDesktopWebTabs = tabs.filter { tabItem ->
                         tabItem.url.isNotBlank() &&
                             tabItem.url != "about:blank" &&
                             !tabItem.isSuspended &&
                             (tabItem.id == activeTab.id ||
-                                tabItem.isPlayingAudio ||
                                 (backgroundPlaybackEnabledDesktop && (
-                                    webViewPool.containsKey(tabItem.id) ||
-                                        tabItem.url.contains("youtube.com", ignoreCase = true) ||
-                                        tabItem.url.contains("youtu.be", ignoreCase = true)
+                                    tabItem.isPlayingAudio ||
+                                        (isDesktopMediaGraceActive && activeDesktopMediaWv != null && webViewPool[tabItem.id] === activeDesktopMediaWv)
                                     )))
                     }
 
@@ -4611,8 +4615,57 @@ fun DesktopBrowserLayout(
             }
         }
 
+        val detectedDesktopStoreExtId = remember(activeTab.url) {
+            com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(activeTab.url)
+        }
+        val desktopInstalledExts by viewModel.extensions.collectAsState()
+        val desktopInstallingStoreExtId by viewModel.installingChromeStoreExtId.collectAsState()
+        val alreadyInstalledDesktopStoreExt = remember(detectedDesktopStoreExtId, desktopInstalledExts) {
+            detectedDesktopStoreExtId != null && desktopInstalledExts.any { it.chromeStoreId == detectedDesktopStoreExtId }
+        }
+        val isInstallingDesktopStoreExt = detectedDesktopStoreExtId != null &&
+            desktopInstallingStoreExtId == detectedDesktopStoreExtId
+        val hasBottomShortcutBar = shortcutBarVisible && shortcutBarPosition == com.example.manager.ShortcutBarPosition.BOTTOM
+
         androidx.compose.animation.AnimatedVisibility(
-            visible = shortcutBarVisible && shortcutBarPosition == com.example.manager.ShortcutBarPosition.BOTTOM,
+            visible = detectedDesktopStoreExtId != null,
+            enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+            exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            detectedDesktopStoreExtId?.let { storeId ->
+                ChromeWebStoreInstallBanner(
+                    isInstalled = alreadyInstalledDesktopStoreExt,
+                    isInstalling = isInstallingDesktopStoreExt,
+                    onInstallClick = {
+                        if (alreadyInstalledDesktopStoreExt) {
+                            viewModel.setExtensionsHubVisible(true)
+                        } else if (!isInstallingDesktopStoreExt) {
+                            viewModel.installChromeWebStoreExtension(storeId, enableAfterInstall = true) { res ->
+                                res.onSuccess { installed ->
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.ext_cws_installed_toast, installed.name),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.ext_cws_install_failed_toast, err.message ?: ""),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    },
+                    modifier = if (hasBottomShortcutBar) Modifier.fillMaxWidth()
+                    else Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)
+                )
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = hasBottomShortcutBar,
             enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
             exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
             modifier = Modifier.fillMaxWidth()
@@ -4889,10 +4942,10 @@ fun DesktopTabBar(
                 }
             }
 
+            Spacer(modifier = Modifier.width(4.dp))
+
             val addTabInteraction = remember { MutableInteractionSource() }
-            IconButton(
-                onClick = { viewModel.addNewTab(isPrivate = false) },
-                interactionSource = addTabInteraction,
+            Box(
                 modifier = Modifier
                     .padding(bottom = 2.dp)
                     .size(34.dp)
@@ -4901,7 +4954,15 @@ fun DesktopTabBar(
                         isIncognito = isIncognito,
                         elevation = 0.dp
                     )
-                    .testTag("desktop_new_tab_button")
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = addTabInteraction,
+                        indication = ripple(bounded = true),
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClick = { viewModel.addNewTab(isPrivate = false) }
+                    )
+                    .testTag("desktop_new_tab_button"),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
@@ -4911,10 +4972,10 @@ fun DesktopTabBar(
                 )
             }
 
+            Spacer(modifier = Modifier.width(4.dp))
+
             val addIncognitoInteraction = remember { MutableInteractionSource() }
-            IconButton(
-                onClick = { viewModel.addNewTab(isPrivate = true) },
-                interactionSource = addIncognitoInteraction,
+            Box(
                 modifier = Modifier
                     .padding(bottom = 2.dp)
                     .size(34.dp)
@@ -4924,6 +4985,15 @@ fun DesktopTabBar(
                         isIncognito = isIncognito,
                         elevation = 0.dp
                     )
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = addIncognitoInteraction,
+                        indication = ripple(bounded = true),
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClick = { viewModel.addNewTab(isPrivate = true) }
+                    )
+                    .testTag("desktop_new_incognito_tab_button"),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Outlined.VisibilityOff,

@@ -64,6 +64,19 @@ class SettingsManager(private val context: Context) {
         private const val KEY_TRACKER_COOKIES_BLOCKED = "tracker_cookies_blocked"
         private const val KEY_FINGERPRINTING_BLOCKED = "fingerprinting_blocked"
         private const val KEY_THIRD_PARTY_COOKIES_BLOCKED = "third_party_cookies_blocked"
+        private const val KEY_STEALTH_TRAPS_DEFUSED = "stealth_traps_defused_count"
+
+        private const val DIRTY_TRACKER = 1 shl 0
+        private const val DIRTY_FINGERPRINTING = 1 shl 1
+        private const val DIRTY_THIRD_PARTY = 1 shl 2
+        private const val DIRTY_STEALTH_TRAPS = 1 shl 3
+        private const val COUNTER_FLUSH_DELAY_MS = 5_000L
+
+        private val counterFlushExecutor: java.util.concurrent.ScheduledExecutorService by lazy {
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
+                Thread(runnable, "AlexBrowser-StatsFlush").apply { isDaemon = true }
+            }
+        }
     }
 
     private val trackerCookiesAtomic by lazy {
@@ -76,13 +89,60 @@ class SettingsManager(private val context: Context) {
         java.util.concurrent.atomic.AtomicLong(prefs.getLong(KEY_THIRD_PARTY_COOKIES_BLOCKED, 0L))
     }
     private val stealthTrapsAtomic by lazy {
-        java.util.concurrent.atomic.AtomicLong(prefs.getLong("stealth_traps_defused_count", 0L))
+        java.util.concurrent.atomic.AtomicLong(prefs.getLong(KEY_STEALTH_TRAPS_DEFUSED, 0L))
+    }
+
+    private val dirtyCounterMask = java.util.concurrent.atomic.AtomicInteger(0)
+    private val flushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun scheduleDebouncedCounterFlush(dirtyBit: Int) {
+        dirtyCounterMask.getAndUpdate { it or dirtyBit }
+        if (flushScheduled.compareAndSet(false, true)) {
+            try {
+                counterFlushExecutor.schedule(
+                    {
+                        flushScheduled.set(false)
+                        flushPendingCountersNow()
+                    },
+                    COUNTER_FLUSH_DELAY_MS,
+                    java.util.concurrent.TimeUnit.MILLISECONDS
+                )
+            } catch (_: Throwable) {
+                flushScheduled.set(false)
+                flushPendingCountersNow()
+            }
+        }
+    }
+
+    /** Persists all dirty blocked-stat counters in a single encrypted SharedPreferences batch. */
+    fun flushPendingCountersNow() {
+        val mask = dirtyCounterMask.getAndSet(0)
+        if (mask == 0) return
+        try {
+            val editor = prefs.edit()
+            if ((mask and DIRTY_TRACKER) != 0) {
+                editor.putLong(KEY_TRACKER_COOKIES_BLOCKED, trackerCookiesAtomic.get())
+            }
+            if ((mask and DIRTY_FINGERPRINTING) != 0) {
+                editor.putLong(KEY_FINGERPRINTING_BLOCKED, fingerprintingAtomic.get())
+            }
+            if ((mask and DIRTY_THIRD_PARTY) != 0) {
+                editor.putLong(KEY_THIRD_PARTY_COOKIES_BLOCKED, thirdPartyCookiesAtomic.get())
+            }
+            if ((mask and DIRTY_STEALTH_TRAPS) != 0) {
+                editor.putLong(KEY_STEALTH_TRAPS_DEFUSED, stealthTrapsAtomic.get())
+            }
+            editor.apply()
+        } catch (_: Throwable) {
+            dirtyCounterMask.getAndUpdate { it or mask }
+        }
     }
 
     var trackersCookiesBlockedCount: Long
         get() = trackerCookiesAtomic.get()
         set(value) {
             trackerCookiesAtomic.set(value)
+            dirtyCounterMask.getAndUpdate { it and DIRTY_TRACKER.inv() }
             prefs.edit().putLong(KEY_TRACKER_COOKIES_BLOCKED, value).apply()
         }
         
@@ -90,6 +150,7 @@ class SettingsManager(private val context: Context) {
         get() = fingerprintingAtomic.get()
         set(value) {
             fingerprintingAtomic.set(value)
+            dirtyCounterMask.getAndUpdate { it and DIRTY_FINGERPRINTING.inv() }
             prefs.edit().putLong(KEY_FINGERPRINTING_BLOCKED, value).apply()
         }
         
@@ -97,22 +158,23 @@ class SettingsManager(private val context: Context) {
         get() = thirdPartyCookiesAtomic.get()
         set(value) {
             thirdPartyCookiesAtomic.set(value)
+            dirtyCounterMask.getAndUpdate { it and DIRTY_THIRD_PARTY.inv() }
             prefs.edit().putLong(KEY_THIRD_PARTY_COOKIES_BLOCKED, value).apply()
         }
         
     fun incrementTrackerCookies() {
-        val next = trackerCookiesAtomic.incrementAndGet()
-        prefs.edit().putLong(KEY_TRACKER_COOKIES_BLOCKED, next).apply()
+        trackerCookiesAtomic.incrementAndGet()
+        scheduleDebouncedCounterFlush(DIRTY_TRACKER)
     }
 
     fun incrementFingerprinting() {
-        val next = fingerprintingAtomic.incrementAndGet()
-        prefs.edit().putLong(KEY_FINGERPRINTING_BLOCKED, next).apply()
+        fingerprintingAtomic.incrementAndGet()
+        scheduleDebouncedCounterFlush(DIRTY_FINGERPRINTING)
     }
 
     fun incrementThirdPartyCookies() {
-        val next = thirdPartyCookiesAtomic.incrementAndGet()
-        prefs.edit().putLong(KEY_THIRD_PARTY_COOKIES_BLOCKED, next).apply()
+        thirdPartyCookiesAtomic.incrementAndGet()
+        scheduleDebouncedCounterFlush(DIRTY_THIRD_PARTY)
     }
 
     var privacyShieldMode: PrivacyShieldMode
@@ -430,12 +492,13 @@ class SettingsManager(private val context: Context) {
         get() = stealthTrapsAtomic.get()
         set(value) {
             stealthTrapsAtomic.set(value)
-            prefs.edit().putLong("stealth_traps_defused_count", value).apply()
+            dirtyCounterMask.getAndUpdate { it and DIRTY_STEALTH_TRAPS.inv() }
+            prefs.edit().putLong(KEY_STEALTH_TRAPS_DEFUSED, value).apply()
         }
 
     fun incrementStealthTrapsDefused() {
-        val next = stealthTrapsAtomic.incrementAndGet()
-        prefs.edit().putLong("stealth_traps_defused_count", next).apply()
+        stealthTrapsAtomic.incrementAndGet()
+        scheduleDebouncedCounterFlush(DIRTY_STEALTH_TRAPS)
     }
 
     var appTheme: AppTheme

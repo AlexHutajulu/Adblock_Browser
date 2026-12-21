@@ -62,7 +62,7 @@ enum class DohProvider(
 object AdGuardDnsFilter {
 
     private const val CACHE_SIZE = 4096
-    private const val MAX_INFLIGHT_LOOKUPS = 64
+    private const val MAX_INFLIGHT_LOOKUPS = 32
     private const val MAX_HOST_LENGTH = 253
     internal const val MAX_CUSTOM_DOH_URL_LENGTH = 512
 
@@ -85,9 +85,9 @@ object AdGuardDnsFilter {
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
     private val lookupExecutor = ThreadPoolExecutor(
+        1,
         2,
-        4,
-        30L,
+        20L,
         TimeUnit.SECONDS,
         ArrayBlockingQueue(MAX_INFLIGHT_LOOKUPS),
         { runnable -> Thread(runnable, "AlexBrowser-AdGuardDoH").apply { isDaemon = true } },

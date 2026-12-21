@@ -17,11 +17,13 @@ import com.example.manager.FaviconStore
 import com.example.ui.components.buildBackgroundPlaybackDocStartScript
 import com.example.ui.components.buildBackgroundPlaybackSyncScript
 import com.example.ui.viewmodel.BrowserViewModel
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -40,6 +42,22 @@ class MemoryAndBatteryEfficiencyTest {
             File("../app/src/main/java")
         )
         return candidates.firstOrNull { it.exists() } ?: File("app/src/main/java")
+    }
+
+    @Before
+    fun resetMediaStateBefore() {
+        BackgroundMediaController.clearSession(
+            ApplicationProvider.getApplicationContext(),
+            onlyIfPrivate = false
+        )
+    }
+
+    @After
+    fun resetMediaStateAfter() {
+        BackgroundMediaController.clearSession(
+            ApplicationProvider.getApplicationContext(),
+            onlyIfPrivate = false
+        )
     }
 
     @Test
@@ -283,5 +301,197 @@ class MemoryAndBatteryEfficiencyTest {
 
         viewModel.flushTabPersistenceNow()
         controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun visualBugFixesForHomeHistoryChromeWebStoreDesktopAndVaultFabAreInPlace() {
+        val desktopScript = com.example.ui.components.buildDesktopCompatDocStartScript(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+        )
+        assertTrue(desktopScript.contains("mobile: false"))
+        assertTrue(desktopScript.contains("platform: 'Linux'"))
+        assertTrue(desktopScript.contains("Linux x86_64"))
+        assertTrue(desktopScript.contains("chromewebstore.google.com"))
+        assertTrue(desktopScript.contains("maxTouchPoints"))
+
+        val javaRoot = findJavaRoot()
+        val homeSource = File(javaRoot, "com/example/ui/screens/HomeScreen.kt").readText()
+        assertTrue(
+            "HomeScreen must apply navigationBarsPadding so bottom history items are not clipped",
+            homeSource.contains(".navigationBarsPadding()")
+        )
+        assertTrue(
+            "HomeScreen must deduplicate recent history entries by URL",
+            homeSource.contains(".distinctBy { it.url.trim().trimEnd('/').lowercase() }")
+        )
+
+        val vaultSource = File(javaRoot, "com/example/ui/components/PasswordVaultDialog.kt").readText()
+        assertTrue(
+            "PasswordVaultDialog must use decorFitsSystemWindows = true and navigationBarsPadding on FAB",
+            vaultSource.contains("decorFitsSystemWindows = true") &&
+                vaultSource.contains(".navigationBarsPadding()")
+        )
+
+        val customWebViewSource = File(javaRoot, "com/example/ui/components/CustomWebView.kt").readText()
+        assertTrue(
+            "CustomWebView must configure UserAgentMetadata Client Hints for desktop mode",
+            customWebViewSource.contains("WebSettingsCompat.setUserAgentMetadata") &&
+                customWebViewSource.contains("USER_AGENT_METADATA")
+        )
+        assertTrue(
+            "CustomWebView doUpdateVisitedHistory must sync SPA URLs for Chrome Web Store detail detection",
+            customWebViewSource.contains("currentPageUrlRef.set(url)") &&
+                customWebViewSource.contains("installChromeStoreExtension")
+        )
+        assertTrue(
+            "NativeMessageBridge must expose installChromeStoreExtension for direct 1-click store installs",
+            com.example.ui.components.NativeMessageBridge.SHIM_JS.contains("installChromeStoreExtension:")
+        )
+        assertTrue(
+            "Desktop compat script must hook Chrome Web Store Add-to-Chrome clicks directly",
+            desktopScript.contains("add to chrome") &&
+                desktopScript.contains("tambahkan ke chrome") &&
+                desktopScript.contains("installChromeStoreExtension(extId)")
+        )
+        val browserScreenSource = File(javaRoot, "com/example/ui/screens/BrowserScreen.kt").readText()
+        assertTrue(
+            "DesktopBrowserLayout must also render ChromeWebStoreInstallBanner",
+            browserScreenSource.contains("detectedDesktopStoreExtId")
+        )
+    }
+
+    @Test
+    fun backgroundMediaForegroundServiceAndHyperIslandKeepAliveAreConfigured() {
+        val javaRoot = findJavaRoot()
+        val manifestFile = File(javaRoot.parentFile, "AndroidManifest.xml")
+        val manifest = manifestFile.readText()
+        assertTrue(
+            "AndroidManifest must declare FOREGROUND_SERVICE permission",
+            manifest.contains("android.permission.FOREGROUND_SERVICE")
+        )
+        assertTrue(
+            "AndroidManifest must declare FOREGROUND_SERVICE_MEDIA_PLAYBACK permission",
+            manifest.contains("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK")
+        )
+        assertTrue(
+            "AndroidManifest must declare WAKE_LOCK permission",
+            manifest.contains("android.permission.WAKE_LOCK")
+        )
+        assertTrue(
+            "TabPersistenceService must declare foregroundServiceType=mediaPlayback",
+            manifest.contains("android:foregroundServiceType=\"mediaPlayback\"")
+        )
+
+        val serviceSource = File(javaRoot, "com/example/manager/TabPersistenceService.kt").readText()
+        assertTrue(
+            "TabPersistenceService must promote to FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK",
+            serviceSource.contains("FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK") &&
+                serviceSource.contains("startForegroundService(intent)")
+        )
+        assertTrue(
+            "TabPersistenceService must acquire bounded PARTIAL_WAKE_LOCK while playing and release on demote",
+            serviceSource.contains("PARTIAL_WAKE_LOCK") &&
+                serviceSource.contains("demoteForegroundMedia")
+        )
+
+        val bgScript = buildBackgroundPlaybackDocStartScript(enabled = true)
+        assertTrue(
+            "Background playback script must include track-switch grace window and YouTube idle dialog dismissal",
+            bgScript.contains("__alexMediaGraceUntil") &&
+                bgScript.contains("yt-confirm-dialog-renderer")
+        )
+
+        // Verify grace window vs explicit pause semantics
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        BackgroundMediaController.clearSession(context, onlyIfPrivate = false)
+        assertFalse(BackgroundMediaController.isPlayingOrInTransitionGrace())
+        BackgroundMediaController.play(context)
+        assertTrue(BackgroundMediaController.isPlayingOrInTransitionGrace())
+        BackgroundMediaController.pause(context)
+        assertFalse(
+            "Explicit user pause must immediately end background keep-alive grace",
+            BackgroundMediaController.isPlayingOrInTransitionGrace()
+        )
+    }
+
+    @Test
+    fun thermalOptimizationsPreventLayoutThrashingPerRequestCryptoAndIdleTabMounting() {
+        val visualKiller = com.yourbrowser.adblock.AdBlockWebViewClient.buildVisualAdKiller(aggressive = true)
+        assertFalse(
+            "VisualAdKiller must not blindly scan all div/section/aside nodes on every mutation",
+            visualKiller.contains("document.querySelectorAll('div,section,aside')")
+        )
+        assertTrue(
+            "VisualAdKiller must bound per-sweep candidates and check cheap text match before layout queries",
+            visualKiller.contains("MAX_SCAN_PER_SWEEP") &&
+                visualKiller.contains("hasGambling(el)&&isIAB(el)") &&
+                visualKiller.contains("new WeakSet()")
+        )
+
+        val ruleSet = com.example.manager.AbpRuleEngine.parseFilterList(
+            """
+            ||ads.example.com/banner.js
+            @@||safe.example.com/analytics.js
+            ||forced.example.com/script.js${'$'}important
+            @@||forced.example.com/script.js
+            """.trimIndent()
+        )
+        val blockedEval = ruleSet.evaluateRequest(
+            "https://ads.example.com/banner.js",
+            "news.example.org",
+            com.example.manager.AbpRuleEngine.ResourceType.SCRIPT
+        )
+        assertTrue("Domain-indexed block rule must match", blockedEval.blockMatch != null)
+        assertFalse(blockedEval.explicitlyAllowed)
+
+        val allowedEval = ruleSet.evaluateRequest(
+            "https://safe.example.com/analytics.js",
+            "news.example.org",
+            com.example.manager.AbpRuleEngine.ResourceType.SCRIPT
+        )
+        assertNull("Allow rule must prevent blocking", allowedEval.blockMatch)
+        assertTrue("Allow rule flag must be preserved in single-pass evaluation", allowedEval.explicitlyAllowed)
+
+        val importantEval = ruleSet.evaluateRequest(
+            "https://forced.example.com/script.js",
+            "news.example.org",
+            com.example.manager.AbpRuleEngine.ResourceType.SCRIPT
+        )
+        assertTrue("\$important rule must still override @@ allow rule", importantEval.blockMatch != null)
+
+        assertTrue(com.yourbrowser.adblock.HeuristicsEngine.isGamblingHost("promo.slotgacor.net"))
+        assertTrue(com.yourbrowser.adblock.HeuristicsEngine.isGamblingHost("bet88-login.example.com"))
+        assertTrue(com.yourbrowser.adblock.HeuristicsEngine.isGamblingHost("go.daftar-slot.org"))
+        assertFalse(com.yourbrowser.adblock.HeuristicsEngine.isGamblingHost("news.google.com"))
+
+        val dolbyScript = DolbyMediaEngine.buildWebViewDolbyEngineScript(
+            atmosEnabled = true,
+            atmosProfile = com.example.manager.DolbyAtmosProfile.MUSIC,
+            visionEnabled = true,
+            visionMode = com.example.manager.DolbyVisionMode.VIVID
+        )
+        assertTrue(
+            "Dolby Vision script must disable GPU CSS video filter when app is in background",
+            dolbyScript.contains("__alexSyncDolbyBackgroundState") &&
+                dolbyScript.contains("!inBg && !document.hidden")
+        )
+
+        val javaRoot = resolveMainJavaRoot()
+        val settingsSource = File(javaRoot, "com/example/manager/SettingsManager.kt").readText()
+        assertTrue(
+            "SettingsManager must debounce encrypted counter writes instead of encrypting on every blocked request",
+            settingsSource.contains("scheduleDebouncedCounterFlush") &&
+                settingsSource.contains("fun flushPendingCountersNow()")
+        )
+        val mainActivitySource = File(javaRoot, "com/example/MainActivity.kt").readText()
+        assertTrue(
+            "MainActivity must flush debounced blocked-stat counters onStop",
+            mainActivitySource.contains("viewModel.flushPendingStatsNow()")
+        )
+        val browserScreenSource = File(javaRoot, "com/example/ui/screens/BrowserScreen.kt").readText()
+        assertFalse(
+            "BrowserScreen must not keep every pooled WebView mounted simultaneously in Compose",
+            browserScreenSource.contains("webViewPool.containsKey(tabItem.id)")
+        )
     }
 }

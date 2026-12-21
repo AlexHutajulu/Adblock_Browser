@@ -345,7 +345,8 @@ class MainActivity : AppCompatActivity() {
         val tabsSnapshot = viewModel.tabs.value
         val activeTabId = viewModel.activeTabId.value
         val playingTabIds = tabsSnapshot.filter { it.isPlayingAudio }.map { it.id }.toSet()
-        val hasAudioTab = playingTabIds.isNotEmpty() || com.example.manager.BackgroundMediaController.isPlaying
+        val activeMediaWv = com.example.manager.BackgroundMediaController.getActiveMediaWebView()
+        val hasAudioTab = playingTabIds.isNotEmpty() || com.example.manager.BackgroundMediaController.isPlayingOrInTransitionGrace()
         val bgPlaybackOn = viewModel.backgroundPlaybackEnabled.value
         val inPip = viewModel.isPipMode.value
         val keepAppAwakeForMedia = inPip || (bgPlaybackOn && hasAudioTab)
@@ -361,7 +362,8 @@ class MainActivity : AppCompatActivity() {
             viewModel.setAppPaused(false)
             val entries = synchronized(viewModel.webViewPool) { viewModel.webViewPool.entries.toList() }
             entries.forEach { (tabId, wv) ->
-                val keepTabAlive = (bgPlaybackOn && tabId in playingTabIds) || (inPip && tabId == activeTabId)
+                val keepTabAlive = (bgPlaybackOn && (tabId in playingTabIds || wv === activeMediaWv)) ||
+                    (inPip && tabId == activeTabId)
                 try {
                     if (keepTabAlive) {
                         wv.onResume()
@@ -396,11 +398,13 @@ class MainActivity : AppCompatActivity() {
         if (::viewModel.isInitialized) {
             viewModel.lockPasswordVault()
             viewModel.flushTabPersistenceNow()
+            viewModel.flushPendingStatsNow()
         }
         val tabsSnapshot = viewModel.tabs.value
         val activeTabId = viewModel.activeTabId.value
         val playingTabIds = tabsSnapshot.filter { it.isPlayingAudio }.map { it.id }.toSet()
-        val hasAudioTab = playingTabIds.isNotEmpty() || com.example.manager.BackgroundMediaController.isPlaying
+        val activeMediaWv = com.example.manager.BackgroundMediaController.getActiveMediaWebView()
+        val hasAudioTab = playingTabIds.isNotEmpty() || com.example.manager.BackgroundMediaController.isPlayingOrInTransitionGrace()
         val bgPlaybackOn = viewModel.backgroundPlaybackEnabled.value
         val inPip = viewModel.isPipMode.value
         val keepAppAwakeForMedia = inPip || (bgPlaybackOn && hasAudioTab)
@@ -418,7 +422,8 @@ class MainActivity : AppCompatActivity() {
             viewModel.setAppPaused(false)
             val entries = synchronized(viewModel.webViewPool) { viewModel.webViewPool.entries.toList() }
             entries.forEach { (tabId, wv) ->
-                val keepTabAlive = (bgPlaybackOn && tabId in playingTabIds) || (inPip && tabId == activeTabId)
+                val keepTabAlive = (bgPlaybackOn && (tabId in playingTabIds || wv === activeMediaWv)) ||
+                    (inPip && tabId == activeTabId)
                 try {
                     if (keepTabAlive) {
                         wv.onResume()
@@ -434,9 +439,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 } catch (_: Exception) {}
             }
-            try {
-                startService(Intent(this, com.example.manager.TabPersistenceService::class.java))
-            } catch (_: Exception) {}
             if (hasAudioTab) {
                 com.example.manager.TabPersistenceService.syncMediaSession(
                     context = applicationContext,
@@ -456,6 +458,15 @@ class MainActivity : AppCompatActivity() {
         com.example.manager.FrameMetricsTelemetrySync.syncDisplayFrameState(this)
         com.example.manager.ScreenCaptureGuard.applyToActivity(this, currentAllowScreenCapture())
         viewModel.setAppPaused(false)
+        if (::viewModel.isInitialized) {
+            val resumeScript = com.example.ui.components.buildAppForegroundResumeScript()
+            val pooled = synchronized(viewModel.webViewPool) { viewModel.webViewPool.values.toList() }
+            pooled.forEach { wv ->
+                try {
+                    wv.evaluateJavascript(resumeScript, null)
+                } catch (_: Throwable) {}
+            }
+        }
         if (::viewModel.isInitialized && viewModel.dolbyAtmosEnabled.value) {
             com.example.manager.DolbyMediaEngine.applyNativeDolbyAtmosState(
                 context = applicationContext,
