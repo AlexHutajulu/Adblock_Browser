@@ -40,8 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -56,6 +58,10 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.manager.AdBlockMode
 import com.example.ui.components.DeveloperAiAttributionSection
+import com.example.ui.components.ExtensionLogoIcon
+import com.example.ui.components.ExtensionNewTabPageView
+import com.example.ui.components.decodeDataUriToImageBitmap
+import com.example.ui.components.parseHexColorOrNull
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.BrowserViewModel
 
@@ -101,6 +107,7 @@ fun HomeScreen(
     val trackersBlockedCount by viewModel.trackerCookiesBlockedCount.collectAsState()
     val bookmarks by viewModel.bookmarksState.collectAsState()
     val recentHistory by viewModel.historyState.collectAsState()
+    val extensions by viewModel.extensions.collectAsState()
 
     if (isIncognito) {
         MinimalIncognitoHomePage(
@@ -119,12 +126,61 @@ fun HomeScreen(
         return
     }
 
+    val activeNewTabExtension = remember(extensions) {
+        extensions.firstOrNull { it.isEnabled && it.hasNewTabOverride }
+    }
+    if (activeNewTabExtension != null) {
+        ExtensionNewTabPageView(
+            extension = activeNewTabExtension,
+            viewModel = viewModel,
+            onExitToDefaultHome = {
+                viewModel.toggleExtensionEnabled(activeNewTabExtension.id)
+            }
+        )
+        return
+    }
+
+    val activeThemeExtension = remember(extensions) {
+        extensions.firstOrNull { it.isEnabled && it.hasTheme }
+    }
+    val themeBgColor = remember(activeThemeExtension) {
+        activeThemeExtension?.themeNtpBgColor?.let { parseHexColorOrNull(it) }
+    }
+    val themeTextColor = remember(activeThemeExtension) {
+        activeThemeExtension?.themeNtpTextColor?.let { parseHexColorOrNull(it) }
+    }
+    val themeBgBitmap = remember(activeThemeExtension?.themeBgImageDataUri) {
+        activeThemeExtension?.themeBgImageDataUri
+            ?.takeIf { it.isNotBlank() }
+            ?.let { decodeDataUriToImageBitmap(it) }
+    }
+    val resolvedBgColor = themeBgColor ?: MaterialTheme.colorScheme.background
+    val resolvedHeaderColor = when {
+        themeTextColor != null -> themeTextColor
+        themeBgBitmap != null -> Color.White
+        themeBgColor != null -> if (themeBgColor.luminance() < 0.45f) Color.White else Color(0xFF111827)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(resolvedBgColor),
         contentAlignment = Alignment.TopCenter
     ) {
+        if (themeBgBitmap != null) {
+            Image(
+                bitmap = themeBgBitmap,
+                contentDescription = activeThemeExtension?.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.34f))
+            )
+        }
         val layoutProfile = WindowLayoutProfile(maxWidth, maxHeight)
         val isWide = layoutProfile.isTabletOrWide
         val isCompactHeight = maxHeight < 520.dp
@@ -170,10 +226,34 @@ fun HomeScreen(
                             fontFamily = SpaceGroteskFontFamily,
                             fontWeight = FontWeight.Bold
                         ),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = resolvedHeaderColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (activeThemeExtension != null) {
+                    Surface(
+                        onClick = { viewModel.openExtensionPopup(activeThemeExtension) },
+                        shape = RoundedCornerShape(99.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ExtensionLogoIcon(extension = activeThemeExtension, size = 14.dp)
+                            Text(
+                                text = activeThemeExtension.name.take(12),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
                 }
 
                 Row(

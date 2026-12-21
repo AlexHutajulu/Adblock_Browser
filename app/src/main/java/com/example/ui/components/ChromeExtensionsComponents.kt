@@ -3,13 +3,16 @@ package com.example.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,21 +34,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.R
 import com.example.manager.*
 import com.example.ui.viewmodel.BrowserViewModel
+import org.json.JSONObject
 import java.util.UUID
 
 fun resolveExtensionIcon(iconName: String): ImageVector {
@@ -63,7 +73,63 @@ fun resolveExtensionIcon(iconName: String): ImageVector {
         "Terminal" -> Icons.Outlined.Terminal
         "Security" -> Icons.Outlined.Security
         "AutoAwesome" -> Icons.Outlined.AutoAwesome
+        "VpnKey" -> Icons.Outlined.VpnKey
+        "Home" -> Icons.Outlined.Home
         else -> Icons.Outlined.Extension
+    }
+}
+
+fun decodeDataUriToImageBitmap(dataUri: String): ImageBitmap? {
+    val trimmed = dataUri.trim()
+    if (!trimmed.startsWith("data:image/", ignoreCase = true)) return null
+    val base64Marker = ";base64,"
+    val idx = trimmed.indexOf(base64Marker, ignoreCase = true)
+    if (idx < 0) return null
+    return try {
+        val b64 = trimmed.substring(idx + base64Marker.length)
+        val bytes = Base64.decode(b64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+@Composable
+fun ExtensionLogoIcon(
+    extension: BrowserExtension,
+    size: Dp = 20.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier: Modifier = Modifier
+) {
+    val bitmap = remember(extension.iconDataUri) {
+        if (extension.iconDataUri.isNotBlank()) decodeDataUriToImageBitmap(extension.iconDataUri) else null
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = extension.name,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(4.dp))
+        )
+    } else {
+        Icon(
+            imageVector = resolveExtensionIcon(extension.iconName),
+            contentDescription = extension.name,
+            tint = tint,
+            modifier = modifier.size(size)
+        )
+    }
+}
+
+fun parseHexColorOrNull(hex: String): Color? {
+    val clean = hex.trim()
+    if (!clean.startsWith("#")) return null
+    return try {
+        Color(android.graphics.Color.parseColor(clean))
+    } catch (_: Exception) {
+        null
     }
 }
 
@@ -167,6 +233,10 @@ fun ChromeExtensionsHubDialog(
     activePopupExtension?.let { popupExt ->
         ExtensionPopupDialog(
             extension = popupExt,
+            viewModel = viewModel,
+            activeWebView = activeWebView,
+            activeTabUrl = activeUrl,
+            activeTabTitle = activeWebView?.title.orEmpty(),
             allowScreenCapture = extHubAllowCapture,
             onDismiss = { activePopupExtension = null }
         )
@@ -371,12 +441,11 @@ fun ChromeExtensionsHubDialog(
                                                     modifier = Modifier.size(42.dp)
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = resolveExtensionIcon(ext.iconName),
-                                                            contentDescription = null,
+                                                        ExtensionLogoIcon(
+                                                            extension = ext,
+                                                            size = 24.dp,
                                                             tint = if (ext.isEnabled) MaterialTheme.colorScheme.onPrimaryContainer
-                                                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(22.dp)
+                                                            else MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                     }
                                                 }
@@ -460,20 +529,29 @@ fun ChromeExtensionsHubDialog(
                                                         Text(text = "Jalankan di Situs Ini", fontSize = 11.sp)
                                                     }
 
-                                                    if (ext.popupHtml.isNotBlank()) {
+                                                    if (ext.hasPopupUi || ext.hasTheme || ext.hasNewTabOverride) {
                                                         OutlinedButton(
                                                             onClick = { activePopupExtension = ext },
                                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                             modifier = Modifier.height(34.dp)
                                                         ) {
                                                             Icon(
-                                                                imageVector = Icons.Outlined.Extension,
+                                                                imageVector = when {
+                                                                    ext.hasProxyPermission -> Icons.Outlined.VpnKey
+                                                                    ext.hasTheme || ext.hasNewTabOverride -> Icons.Outlined.Palette
+                                                                    else -> Icons.Outlined.Extension
+                                                                },
                                                                 contentDescription = null,
                                                                 modifier = Modifier.size(14.dp)
                                                             )
                                                             Spacer(modifier = Modifier.width(4.dp))
                                                             Text(
-                                                                text = stringResource(R.string.ext_action_open_popup),
+                                                                text = when {
+                                                                    ext.hasProxyPermission -> stringResource(R.string.ext_badge_vpn)
+                                                                    ext.hasTheme -> stringResource(R.string.ext_badge_theme)
+                                                                    ext.hasNewTabOverride -> stringResource(R.string.ext_badge_newtab)
+                                                                    else -> stringResource(R.string.ext_action_open_popup)
+                                                                },
                                                                 fontSize = 11.sp
                                                             )
                                                         }
@@ -1082,20 +1160,540 @@ fun ChromeWebStoreInstallBanner(
     }
 }
 
+private const val EXT_POPUP_BRIDGE_PORT = "__alexExtPopupPort"
+
+private fun attachExtensionWebMessageBridge(
+    webView: WebView,
+    extension: BrowserExtension,
+    viewModel: BrowserViewModel?,
+    activeWebView: WebView?,
+    context: Context
+) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+    val extKey = extension.chromeStoreId.ifBlank { extension.id }
+    val appCtx = context.applicationContext ?: context
+    val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    try {
+        WebViewCompat.removeWebMessageListener(webView, EXT_POPUP_BRIDGE_PORT)
+        WebViewCompat.addWebMessageListener(
+            webView,
+            EXT_POPUP_BRIDGE_PORT,
+            setOf("https://extension.local")
+        ) { _, message, sourceOrigin, isMainFrame, _ ->
+            if (!isMainFrame) return@addWebMessageListener
+            if (!sourceOrigin.toString().equals("https://extension.local", ignoreCase = true)) {
+                return@addWebMessageListener
+            }
+            val raw = message.data ?: return@addWebMessageListener
+            if (raw.length > 256 * 1024) return@addWebMessageListener
+            try {
+                val obj = JSONObject(raw)
+                val cmd = obj.optString("cmd", "")
+                val payload = obj.optJSONObject("payload") ?: JSONObject()
+                when (cmd) {
+                    "storage_save" -> {
+                        val data = payload.optString("data", "")
+                        if (data.isNotBlank()) {
+                            ExtensionProxyManager.saveExtensionStorageJson(appCtx, extKey, data)
+                        }
+                    }
+                    "proxy_set" -> {
+                        if (!extension.hasProxyPermission) return@addWebMessageListener
+                        mainHandler.post {
+                            ExtensionProxyManager.applyChromeProxyConfig(
+                                extensionId = extension.id,
+                                extensionName = extension.name,
+                                configObj = payload
+                            ) { _, statusMsg ->
+                                Toast.makeText(appCtx, "${extension.name}: $statusMsg", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    "proxy_clear" -> {
+                        mainHandler.post {
+                            ExtensionProxyManager.clearProxyOverride(extension.id) {
+                                Toast.makeText(appCtx, "${extension.name}: Proxy diputuskan", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    "tabs_create" -> {
+                        val targetUrl = payload.optString("url", "").trim()
+                        if (SecurityGuardEngine.isSafeWebNavigationUrl(targetUrl)) {
+                            mainHandler.post {
+                                viewModel?.addNewTab(targetUrl)
+                            }
+                        }
+                    }
+                    "tabs_update" -> {
+                        val targetUrl = payload.optString("url", "").trim()
+                        if (SecurityGuardEngine.isSafeWebNavigationUrl(targetUrl)) {
+                            mainHandler.post {
+                                viewModel?.navigateTo(targetUrl)
+                            }
+                        }
+                    }
+                    "tabs_reload" -> {
+                        mainHandler.post { viewModel?.reload() }
+                    }
+                    "execute_script" -> {
+                        val code = payload.optString("code", "").trim()
+                        if (code.isNotBlank() && activeWebView != null) {
+                            mainHandler.post {
+                                val dynamicExt = extension.copy(jsCode = code, cssCode = "")
+                                BrowserExtensionManager.executeExtensionInWebView(
+                                    webView = activeWebView,
+                                    extension = dynamicExt,
+                                    isManualTrigger = true,
+                                    onResult = null
+                                )
+                            }
+                        }
+                    }
+                    "insert_css" -> {
+                        val css = payload.optString("css", "").trim()
+                        if (css.isNotBlank() && activeWebView != null) {
+                            mainHandler.post {
+                                val dynamicExt = extension.copy(jsCode = "", cssCode = css)
+                                BrowserExtensionManager.executeExtensionInWebView(
+                                    webView = activeWebView,
+                                    extension = dynamicExt,
+                                    isManualTrigger = true,
+                                    onResult = null
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    } catch (_: Throwable) {}
+}
+
+@Composable
+fun TopToolbarExtensionStrip(
+    viewModel: BrowserViewModel,
+    activeWebView: WebView?,
+    maxPinnedIcons: Int,
+    buttonSize: Dp,
+    iconTint: Color,
+    accentTint: Color,
+    isIncognito: Boolean,
+    buttonTestTag: String = "toolbar_extensions_button"
+) {
+    val context = LocalContext.current
+    val extensions by viewModel.extensions.collectAsState()
+    val activeProxy by viewModel.activeExtensionProxy.collectAsState()
+    var showMenu by remember { mutableStateOf(false) }
+
+    val enabledExtensions = remember(extensions) { extensions.filter { it.isEnabled } }
+    val pinnedEnabled = remember(enabledExtensions) {
+        enabledExtensions.filter { it.isPinnedToToolbar }.take(maxPinnedIcons.coerceAtLeast(0))
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        pinnedEnabled.forEach { ext ->
+            val isVpnActive = activeProxy?.extensionId == ext.id
+            Box(
+                modifier = Modifier
+                    .size(buttonSize)
+                    .clip(CircleShape)
+                    .clickable {
+                        if (ext.hasPopupUi || ext.hasTheme || ext.hasNewTabOverride) {
+                            viewModel.openExtensionPopup(ext)
+                        } else {
+                            BrowserExtensionManager.executeExtensionInWebView(
+                                webView = activeWebView,
+                                extension = ext,
+                                isManualTrigger = true
+                            ) { msg ->
+                                Toast.makeText(context, "${ext.name}: $msg", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    .testTag("toolbar_pinned_ext_${ext.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    ExtensionLogoIcon(
+                        extension = ext,
+                        size = 20.dp,
+                        tint = if (isVpnActive) Color(0xFF22C55E) else accentTint
+                    )
+                    if (isVpnActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF22C55E))
+                        )
+                    }
+                }
+            }
+        }
+
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(buttonSize)
+                    .clip(CircleShape)
+                    .clickable { showMenu = true }
+                    .testTag(buttonTestTag),
+                contentAlignment = Alignment.Center
+            ) {
+                BadgedBox(
+                    badge = {
+                        if (activeProxy != null) {
+                            Badge(containerColor = Color(0xFF22C55E)) {
+                                Text("VPN", fontSize = 8.sp, color = Color.White)
+                            }
+                        } else if (enabledExtensions.isNotEmpty()) {
+                            Badge { Text(enabledExtensions.size.toString(), fontSize = 9.sp) }
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Extension,
+                        contentDescription = stringResource(R.string.menu_extensions),
+                        tint = if (activeProxy != null) Color(0xFF22C55E)
+                        else if (enabledExtensions.isNotEmpty()) accentTint
+                        else iconTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = showMenu,
+                onDismissRequest = { showMenu = false },
+                properties = com.example.manager.rememberScreenCapturePopupProperties(),
+                modifier = Modifier.widthIn(min = 250.dp, max = 310.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.ext_toolbar_menu_title),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    if (activeProxy != null) {
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = Color(0xFF22C55E).copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "VPN ON",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color(0xFF16A34A),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                activeProxy?.let { proxy ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF22C55E).copy(alpha = 0.12f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = proxy.extensionName,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = proxy.primaryEndpointLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    ExtensionProxyManager.clearProxyOverride(proxy.extensionId)
+                                    showMenu = false
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(stringResource(R.string.ext_vpn_disconnect), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(thickness = 0.5.dp)
+
+                if (enabledExtensions.isEmpty()) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.ext_toolbar_menu_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            viewModel.setExtensionsHubVisible(true)
+                        }
+                    )
+                } else {
+                    enabledExtensions.take(8).forEach { ext ->
+                        val badgeLabel = when {
+                            ext.hasProxyPermission -> stringResource(R.string.ext_badge_vpn)
+                            ext.hasTheme -> stringResource(R.string.ext_badge_theme)
+                            ext.hasNewTabOverride -> stringResource(R.string.ext_badge_newtab)
+                            ext.popupHtml.isNotBlank() -> stringResource(R.string.ext_action_open_popup)
+                            else -> null
+                        }
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                ExtensionLogoIcon(
+                                    extension = ext,
+                                    size = 20.dp,
+                                    tint = if (activeProxy?.extensionId == ext.id) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            text = {
+                                Column {
+                                    Text(
+                                        text = ext.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (badgeLabel != null) {
+                                        Text(
+                                            text = badgeLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = if (ext.hasPopupUi || ext.hasTheme || ext.hasNewTabOverride) {
+                                        Icons.Outlined.OpenInNew
+                                    } else {
+                                        Icons.Default.PlayArrow
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                if (ext.hasPopupUi || ext.hasTheme || ext.hasNewTabOverride) {
+                                    viewModel.openExtensionPopup(ext)
+                                } else {
+                                    BrowserExtensionManager.executeExtensionInWebView(
+                                        webView = activeWebView,
+                                        extension = ext,
+                                        isManualTrigger = true
+                                    ) { msg ->
+                                        Toast.makeText(context, "${ext.name}: $msg", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 0.5.dp)
+
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    text = { Text(stringResource(R.string.ext_toolbar_manage_all)) },
+                    onClick = {
+                        showMenu = false
+                        viewModel.setExtensionsHubVisible(true)
+                    }
+                )
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(Icons.Outlined.Storefront, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    text = { Text(stringResource(R.string.ext_toolbar_open_store)) },
+                    onClick = {
+                        showMenu = false
+                        viewModel.openChromeWebStore()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ExtensionNewTabPageView(
+    extension: BrowserExtension,
+    viewModel: BrowserViewModel,
+    onExitToDefaultHome: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var newTabWebView by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(extension.id) {
+        onDispose {
+            newTabWebView?.let { wv ->
+                runCatching {
+                    WebViewCompat.removeWebMessageListener(wv, EXT_POPUP_BRIDGE_PORT)
+                    wv.stopLoading()
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
+            }
+            newTabWebView = null
+        }
+    }
+
+    val fullHtml = remember(extension.id, extension.newTabHtml) {
+        val extKey = extension.chromeStoreId.ifBlank { extension.id }
+        val stored = ExtensionProxyManager.loadExtensionStorageJson(context, extKey)
+        val shim = ChromeWebStoreSupport.buildWebExtensionApiShim(
+            extension = extension,
+            activeTabUrl = "chrome://newtab",
+            activeTabTitle = extension.name,
+            initialStorageJson = stored,
+            bridgePortName = EXT_POPUP_BRIDGE_PORT
+        )
+        val safeShim = shim.replace("</script", "<\\/script", ignoreCase = true)
+        val bgScriptBlock = if (extension.backgroundJs.isNotBlank()) {
+            val safeBg = extension.backgroundJs.replace("</script", "<\\/script", ignoreCase = true)
+            "<script>try{(function(){\n$safeBg\n})();}catch(e){}</script>\n"
+        } else ""
+        "<script>$safeShim</script>\n$bgScriptBlock${extension.newTabHtml}"
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.domStorageEnabled = false
+                    settings.databaseEnabled = false
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    attachExtensionWebMessageBridge(
+                        webView = this,
+                        extension = extension,
+                        viewModel = viewModel,
+                        activeWebView = null,
+                        context = ctx
+                    )
+                    webViewClient = object : android.webkit.WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?
+                        ): Boolean {
+                            val target = request?.url?.toString().orEmpty()
+                            if (target.startsWith("https://extension.local/", ignoreCase = true)) {
+                                return false
+                            }
+                            if (SecurityGuardEngine.isSafeWebNavigationUrl(target)) {
+                                viewModel.navigateTo(target)
+                            }
+                            return true
+                        }
+                    }
+                    loadDataWithBaseURL(
+                        "https://extension.local/",
+                        fullHtml,
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
+                    newTabWebView = this
+                }
+            }
+        )
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(14.dp),
+            shape = RoundedCornerShape(99.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+            tonalElevation = 4.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ExtensionLogoIcon(extension = extension, size = 16.dp)
+                Text(
+                    text = stringResource(R.string.ext_home_theme_active, extension.name.take(18)),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1
+                )
+                TextButton(
+                    onClick = onExitToDefaultHome,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.height(26.dp)
+                ) {
+                    Text(stringResource(R.string.ext_home_theme_default), fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ExtensionPopupDialog(
     extension: BrowserExtension,
+    viewModel: BrowserViewModel? = null,
+    activeWebView: WebView? = null,
+    activeTabUrl: String = "",
+    activeTabTitle: String = "",
     allowScreenCapture: Boolean = com.example.manager.LocalAllowScreenCapture.current,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
+    val activeProxy by ExtensionProxyManager.activeProxy.collectAsState()
+    val isThisProxyActive = activeProxy?.extensionId == extension.id
+    var showManualProxyForm by remember { mutableStateOf(extension.hasProxyPermission && extension.popupHtml.isBlank()) }
+    var proxyServerInput by remember { mutableStateOf(activeProxy?.takeIf { it.extensionId == extension.id }?.primaryEndpointLabel ?: "") }
+    var proxyUserInput by remember { mutableStateOf("") }
+    var proxyPassInput by remember { mutableStateOf("") }
 
     DisposableEffect(extension.id) {
         onDispose {
             popupWebView?.let { wv ->
                 runCatching {
+                    WebViewCompat.removeWebMessageListener(wv, EXT_POPUP_BRIDGE_PORT)
                     wv.stopLoading()
-                    wv.loadUrl("about:blank")
+                    wv.removeAllViews()
                     wv.destroy()
                 }
             }
@@ -1114,29 +1712,31 @@ fun ExtensionPopupDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .fillMaxHeight(0.75f)
+                .then(
+                    if (extension.popupHtml.isNotBlank()) Modifier.fillMaxHeight(0.78f)
+                    else Modifier.wrapContentHeight()
+                )
                 .widthIn(max = 460.dp),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 4.dp
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Extension,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                    ExtensionLogoIcon(
+                        extension = extension,
+                        size = 24.dp,
+                        tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = extension.name,
+                            text = extension.defaultTitle.ifBlank { extension.name },
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1150,7 +1750,7 @@ fun ExtensionPopupDialog(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -1160,41 +1760,279 @@ fun ExtensionPopupDialog(
                 }
                 HorizontalDivider(thickness = 0.5.dp)
 
-                val fullHtml = remember(extension.id, extension.popupHtml) {
-                    val shim = ChromeWebStoreSupport.buildWebExtensionApiShim(extension)
-                    val safeShim = shim.replace("</script", "<\\/script", ignoreCase = true)
-                    "<script>$safeShim</script>\n${extension.popupHtml}"
-                }
-
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.domStorageEnabled = false
-                            settings.databaseEnabled = false
-                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            webViewClient = object : android.webkit.WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: android.webkit.WebResourceRequest?
-                                ): Boolean = true
+                // Real VPN / Proxy Routing Strip for VPN extensions (`proxy` permission)
+                if (extension.hasProxyPermission) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isThisProxyActive) Color(0xFF22C55E).copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isThisProxyActive) Color(0xFF22C55E).copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.VpnKey,
+                                        contentDescription = null,
+                                        tint = if (isThisProxyActive) Color(0xFF16A34A) else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (isThisProxyActive) {
+                                            stringResource(R.string.ext_vpn_connected, activeProxy?.primaryEndpointLabel.orEmpty())
+                                        } else {
+                                            stringResource(R.string.ext_vpn_disconnected)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isThisProxyActive) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            ExtensionProxyManager.clearProxyOverride(extension.id) {
+                                                Toast.makeText(context, "VPN/Proxy diputuskan", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Text(stringResource(R.string.ext_vpn_disconnect), fontSize = 11.sp)
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = { showManualProxyForm = !showManualProxyForm },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Text(
+                                            text = if (showManualProxyForm) "Sembunyikan" else "Proxy Manual",
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
                             }
-                            loadDataWithBaseURL(
-                                "https://extension.local/",
-                                fullHtml,
-                                "text/html",
-                                "UTF-8",
-                                null
-                            )
-                            popupWebView = this
+
+                            if (showManualProxyForm && !isThisProxyActive) {
+                                Text(
+                                    text = stringResource(R.string.ext_vpn_manual_title),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = proxyServerInput,
+                                    onValueChange = { proxyServerInput = it },
+                                    placeholder = { Text(stringResource(R.string.ext_vpn_server_placeholder), fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = proxyUserInput,
+                                        onValueChange = { proxyUserInput = it },
+                                        placeholder = { Text(stringResource(R.string.ext_vpn_username_placeholder), fontSize = 11.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = proxyPassInput,
+                                        onValueChange = { proxyPassInput = it },
+                                        placeholder = { Text(stringResource(R.string.ext_vpn_password_placeholder), fontSize = 11.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        val ep = ExtensionProxyManager.parseManualProxyEndpoint(proxyServerInput)
+                                        if (ep == null) {
+                                            Toast.makeText(
+                                                context,
+                                                "Format server tidak valid (contoh: https://host:443 atau socks5://host:1080)",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        } else {
+                                            ExtensionProxyManager.applyEndpoints(
+                                                extensionId = extension.id,
+                                                extensionName = extension.name,
+                                                endpoints = listOf(ep),
+                                                username = proxyUserInput.trim(),
+                                                password = proxyPassInput
+                                            ) { _, msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Outlined.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.ext_vpn_connect))
+                                }
+                            }
                         }
                     }
-                )
+                }
+
+                if (extension.popupHtml.isNotBlank()) {
+                    val fullHtml = remember(extension.id, extension.popupHtml, activeTabUrl) {
+                        val extKey = extension.chromeStoreId.ifBlank { extension.id }
+                        val stored = ExtensionProxyManager.loadExtensionStorageJson(context, extKey)
+                        val shim = ChromeWebStoreSupport.buildWebExtensionApiShim(
+                            extension = extension,
+                            activeTabUrl = activeTabUrl,
+                            activeTabTitle = activeTabTitle,
+                            initialStorageJson = stored,
+                            bridgePortName = EXT_POPUP_BRIDGE_PORT
+                        )
+                        val safeShim = shim.replace("</script", "<\\/script", ignoreCase = true)
+                        val bgBlock = if (extension.backgroundJs.isNotBlank()) {
+                            val safeBg = extension.backgroundJs.replace("</script", "<\\/script", ignoreCase = true)
+                            "<script>try{(function(){\n$safeBg\n})();}catch(e){}</script>\n"
+                        } else ""
+                        "<script>$safeShim</script>\n$bgBlock${extension.popupHtml}"
+                    }
+
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.domStorageEnabled = false
+                                settings.databaseEnabled = false
+                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                attachExtensionWebMessageBridge(
+                                    webView = this,
+                                    extension = extension,
+                                    viewModel = viewModel,
+                                    activeWebView = activeWebView,
+                                    context = ctx
+                                )
+                                webViewClient = object : android.webkit.WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: android.webkit.WebResourceRequest?
+                                    ): Boolean {
+                                        val target = request?.url?.toString().orEmpty()
+                                        if (target.startsWith("https://extension.local/", ignoreCase = true)) {
+                                            return false
+                                        }
+                                        if (SecurityGuardEngine.isSafeWebNavigationUrl(target)) {
+                                            viewModel?.addNewTab(target)
+                                            onDismiss()
+                                        }
+                                        return true
+                                    }
+                                }
+                                loadDataWithBaseURL(
+                                    "https://extension.local/",
+                                    fullHtml,
+                                    "text/html",
+                                    "UTF-8",
+                                    null
+                                )
+                                popupWebView = this
+                            }
+                        }
+                    )
+                } else {
+                    // Clean native feature panel for Theme / New Tab / Content-Script extensions without HTML popup
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (extension.description.isNotBlank()) {
+                            Text(
+                                text = extension.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (extension.hasTheme) {
+                            val bgPreview = parseHexColorOrNull(extension.themeNtpBgColor) ?: MaterialTheme.colorScheme.surfaceContainerHigh
+                            val textPreview = parseHexColorOrNull(extension.themeNtpTextColor) ?: MaterialTheme.colorScheme.onSurface
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = bgPreview,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(72.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = stringResource(R.string.ext_home_theme_active, extension.name),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = textPreview
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (extension.jsCode.isNotBlank() || extension.cssCode.isNotBlank()) {
+                                Button(
+                                    onClick = {
+                                        BrowserExtensionManager.executeExtensionInWebView(
+                                            webView = activeWebView,
+                                            extension = extension,
+                                            isManualTrigger = true
+                                        ) { msg ->
+                                            Toast.makeText(context, "${extension.name}: $msg", Toast.LENGTH_SHORT).show()
+                                        }
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.ext_popup_run_on_page))
+                                }
+                            }
+                            if (viewModel != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.toggleExtensionEnabled(extension.id)
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (extension.isEnabled) "Nonaktifkan" else "Aktifkan")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

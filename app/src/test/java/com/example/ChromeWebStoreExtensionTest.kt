@@ -3,8 +3,10 @@ package com.example
 import com.example.manager.BrowserExtension
 import com.example.manager.BrowserExtensionManager
 import com.example.manager.ChromeWebStoreSupport
+import com.example.manager.ExtensionProxyManager
 import com.example.manager.ExtensionRunAt
 import com.example.manager.ExtensionSourceType
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -215,5 +217,243 @@ class ChromeWebStoreExtensionTest {
         assertEquals(listOf("secure.example.com"), r.excludeMatches)
         assertEquals(listOf("storage", "tabs"), r.permissions)
         assertEquals("<div>Hello Popup</div>", r.popupHtml)
+    }
+
+    private fun buildBinaryZipArchive(
+        textEntries: Map<String, String>,
+        binaryEntries: Map<String, ByteArray> = emptyMap()
+    ): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            textEntries.forEach { (name, content) ->
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            binaryEntries.forEach { (name, bytes) ->
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    @Test
+    fun testChromeWebStorePromptDetectionAndDirectInstallInterception() {
+        assertTrue(ChromeWebStoreSupport.isChromeWebStoreUrl("https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh"))
+        assertTrue(ChromeWebStoreSupport.isChromeWebStoreUrl("https://chrome.google.com/webstore/category/extensions"))
+        assertFalse(ChromeWebStoreSupport.isChromeWebStoreUrl("https://www.google.com/search?q=chrome"))
+
+        assertTrue(ChromeWebStoreSupport.isChromeInstallPromptUrl("https://www.google.com/chrome/"))
+        assertTrue(ChromeWebStoreSupport.isChromeInstallPromptUrl("https://google.com/chrome/browser/desktop/index.html"))
+        assertTrue(ChromeWebStoreSupport.isChromeInstallPromptUrl("https://play.google.com/store/apps/details?id=com.android.chrome"))
+        assertTrue(ChromeWebStoreSupport.isChromeInstallPromptUrl("market://details?id=com.android.chrome"))
+        assertTrue(ChromeWebStoreSupport.isChromeInstallPromptUrl("intent://chromewebstore.google.com/#Intent;package=com.android.chrome;end"))
+        assertFalse(ChromeWebStoreSupport.isChromeInstallPromptUrl("https://chromewebstore.google.com/detail/test/eimadpbcbfnmbkopoojfekhnkhdbieeh"))
+
+        val script = com.example.ui.components.buildDesktopCompatDocStartScript(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+        )
+        assertTrue(script.contains("switch to chrome"))
+        assertTrue(script.contains("beralih ke chrome"))
+        assertTrue(script.contains("dapatkan chrome"))
+        assertTrue(script.contains("google.com/chrome"))
+        assertTrue(script.contains("webstorePrivate"))
+        assertTrue(script.contains("__alexPatchCwsPage"))
+    }
+
+    @Test
+    fun testChromeThemeAndNewTabOverrideCrxUnpackingAndPersistence() {
+        val fakePng = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+        )
+
+        // 1) Chrome Theme package (no JS/CSS/popup, only theme colors + wallpaper)
+        val themeManifest = """
+            {
+              "manifest_version": 3,
+              "name": "Midnight Ocean Theme",
+              "version": "1.2",
+              "description": "Deep ocean homepage theme",
+              "icons": { "128": "icon.png" },
+              "theme": {
+                "colors": {
+                  "frame": [15, 23, 42],
+                  "toolbar": [30, 41, 59],
+                  "ntp_background": [12, 18, 34],
+                  "ntp_text": [248, 250, 252],
+                  "ntp_link": [56, 189, 248]
+                },
+                "images": {
+                  "theme_ntp_background": "images/bg.png"
+                }
+              }
+            }
+        """.trimIndent()
+        val themeCrx = wrapAsCrx3(
+            buildBinaryZipArchive(
+                textEntries = mapOf("manifest.json" to themeManifest),
+                binaryEntries = mapOf("icon.png" to fakePng, "images/bg.png" to fakePng)
+            )
+        )
+        val parsedTheme = BrowserExtensionManager.parseExtensionFromArchiveBytes(
+            rawBytes = themeCrx,
+            displayName = "theme.crx",
+            sourceType = ExtensionSourceType.EXTERNAL_URL,
+            chromeStoreId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        )
+        assertEquals(1, parsedTheme.size)
+        val themeExt = parsedTheme.first()
+        assertTrue(themeExt.hasTheme)
+        assertEquals("#0C1222", themeExt.themeNtpBgColor)
+        assertEquals("#F8FAFC", themeExt.themeNtpTextColor)
+        assertEquals("#1E293B", themeExt.themeToolbarColor)
+        assertEquals("#38BDF8", themeExt.themeAccentColor)
+        assertTrue(themeExt.themeBgImageDataUri.startsWith("data:image/png;base64,"))
+        assertTrue(themeExt.iconDataUri.startsWith("data:image/png;base64,"))
+
+        // Verify persistence round-trip does NOT drop theme-only extensions
+        val restoredTheme = BrowserExtensionManager.parseExtensionsJson(
+            BrowserExtensionManager.serializeExtensionsJson(listOf(themeExt))
+        )
+        assertEquals(1, restoredTheme.size)
+        assertTrue(restoredTheme.first().hasTheme)
+        assertEquals("#0C1222", restoredTheme.first().themeNtpBgColor)
+
+        // 2) New Tab Override package (chrome_url_overrides.newtab)
+        val newTabManifest = """
+            {
+              "manifest_version": 3,
+              "name": "Aesthetic New Tab",
+              "version": "2.0.0",
+              "chrome_url_overrides": { "newtab": "newtab.html" }
+            }
+        """.trimIndent()
+        val newTabCrx = wrapAsCrx3(
+            buildBinaryZipArchive(
+                textEntries = mapOf(
+                    "manifest.json" to newTabManifest,
+                    "newtab.html" to "<html><head><link rel=\"stylesheet\" href=\"nt.css\"></head><body><main>Hello NewTab</main></body></html>",
+                    "nt.css" to "body { background: #101010; }"
+                )
+            )
+        )
+        val parsedNewTab = BrowserExtensionManager.parseExtensionFromArchiveBytes(
+            rawBytes = newTabCrx,
+            displayName = "newtab.crx",
+            sourceType = ExtensionSourceType.EXTERNAL_URL,
+            chromeStoreId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        )
+        assertEquals(1, parsedNewTab.size)
+        assertTrue(parsedNewTab.first().hasNewTabOverride)
+        assertTrue(parsedNewTab.first().newTabHtml.contains("background: #101010"))
+
+        val restoredNewTab = BrowserExtensionManager.parseExtensionsJson(
+            BrowserExtensionManager.serializeExtensionsJson(parsedNewTab)
+        )
+        assertEquals(1, restoredNewTab.size)
+        assertTrue(restoredNewTab.first().hasNewTabOverride)
+    }
+
+    @Test
+    fun testVpnProxyExtensionUnpackingAndProxyConfigParsing() {
+        val vpnManifest = """
+            {
+              "manifest_version": 3,
+              "name": "Sample VPN Shield",
+              "version": "3.1.0",
+              "permissions": ["proxy", "storage", "tabs"],
+              "action": {
+                "default_title": "Sample VPN Toggle",
+                "default_popup": "popup.html"
+              },
+              "background": {
+                "service_worker": "bg.js"
+              }
+            }
+        """.trimIndent()
+        val vpnCrx = wrapAsCrx3(
+            buildZipArchive(
+                mapOf(
+                    "manifest.json" to vpnManifest,
+                    "popup.html" to "<html><body><button id='btn'>Connect</button></body></html>",
+                    "bg.js" to "chrome.runtime.onMessage.addListener(function(m, s, send) { send({ ok: true }); });"
+                )
+            )
+        )
+        val parsedVpn = BrowserExtensionManager.parseExtensionFromArchiveBytes(
+            rawBytes = vpnCrx,
+            displayName = "vpn.crx",
+            sourceType = ExtensionSourceType.EXTERNAL_URL,
+            chromeStoreId = "cccccccccccccccccccccccccccccccc"
+        )
+        assertEquals(1, parsedVpn.size)
+        val vpnExt = parsedVpn.first()
+        assertTrue(vpnExt.hasProxyPermission)
+        assertTrue(vpnExt.hasPopupUi)
+        assertEquals("Sample VPN Toggle", vpnExt.defaultTitle)
+        assertTrue(vpnExt.backgroundJs.contains("chrome.runtime.onMessage"))
+
+        val restoredVpn = BrowserExtensionManager.parseExtensionsJson(
+            BrowserExtensionManager.serializeExtensionsJson(listOf(vpnExt))
+        )
+        assertEquals(1, restoredVpn.size)
+        assertTrue(restoredVpn.first().hasProxyPermission)
+
+        // Verify fixed_servers & pac_script parsing for real WebView ProxyController routing
+        val fixedJson = JSONObject(
+            """
+            {
+              "value": {
+                "mode": "fixed_servers",
+                "rules": {
+                  "singleProxy": { "scheme": "https", "host": "sg1.vpn.example.com", "port": 443 },
+                  "bypassList": ["*.local"]
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val fixedParsed = ExtensionProxyManager.parseChromeProxyConfig(fixedJson)
+        assertNotNull(fixedParsed)
+        assertEquals("fixed_servers", fixedParsed!!.mode)
+        assertEquals(1, fixedParsed.endpoints.size)
+        assertEquals("https://sg1.vpn.example.com:443", fixedParsed.endpoints.first().toProxyRuleUrl())
+
+        val pacJson = JSONObject(
+            """
+            {
+              "value": {
+                "mode": "pac_script",
+                "pacScript": {
+                  "data": "function FindProxyForURL(url, host) { return 'HTTPS nl2.vpn.example.com:8443; SOCKS5 us1.vpn.example.com:1080; DIRECT'; }"
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val pacParsed = ExtensionProxyManager.parseChromeProxyConfig(pacJson)
+        assertNotNull(pacParsed)
+        assertEquals(2, pacParsed!!.endpoints.size)
+        assertEquals("https://nl2.vpn.example.com:8443", pacParsed.endpoints[0].toProxyRuleUrl())
+        assertEquals("socks5://us1.vpn.example.com:1080", pacParsed.endpoints[1].toProxyRuleUrl())
+
+        val manual = ExtensionProxyManager.parseManualProxyEndpoint("socks5://proxy.example.org:1080")
+        assertNotNull(manual)
+        assertEquals("socks5://proxy.example.org:1080", manual!!.toProxyRuleUrl())
+        assertNull(ExtensionProxyManager.parseManualProxyEndpoint("javascript://evil:80"))
+
+        // Verify chrome.proxy + chrome.scripting + chrome.tabs shim never touches host localStorage
+        val shim = ChromeWebStoreSupport.buildWebExtensionApiShim(
+            extension = vpnExt,
+            activeTabUrl = "https://example.org",
+            activeTabTitle = "Example"
+        )
+        assertTrue(shim.contains("proxy:"))
+        assertTrue(shim.contains("scripting:"))
+        assertTrue(shim.contains("action:"))
+        assertFalse("Shim must never access host localStorage", shim.contains("localStorage"))
     }
 }

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebView
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.Spring
@@ -777,6 +778,7 @@ fun BrowserScreen(
                                 onOpenFindInPage = { showFindInPage = true },
                                 context = context,
                                 viewModel = viewModel,
+                                activeWebView = webViewPool[activeTab.id],
                                 addressBarFocusRequester = addressBarFocusRequester,
                                 onAddressFocusChanged = { isAddressBarFocused = it }
                             )
@@ -1059,6 +1061,20 @@ fun BrowserScreen(
                 activeWebView = webViewPool[activeTab.id],
                 activeUrl = activeTab.url,
                 onDismiss = { viewModel.setExtensionsHubVisible(false) }
+            )
+        }
+
+        val activePopupExt by viewModel.activePopupExtension.collectAsState()
+        val popupAllowCapture by viewModel.allowScreenRecording.collectAsState()
+        activePopupExt?.let { popupExt ->
+            ExtensionPopupDialog(
+                extension = popupExt,
+                viewModel = viewModel,
+                activeWebView = webViewPool[activeTab.id],
+                activeTabUrl = activeTab.url,
+                activeTabTitle = activeTab.title,
+                allowScreenCapture = popupAllowCapture,
+                onDismiss = { viewModel.closeExtensionPopup() }
             )
         }
 
@@ -1637,16 +1653,37 @@ fun TabletOrMobileToolbar(
     onOpenFindInPage: () -> Unit,
     context: Context,
     viewModel: BrowserViewModel,
+    activeWebView: WebView? = null,
     addressBarFocusRequester: FocusRequester,
     onAddressFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
     val isIncognito = activeTab.isPrivate
-    val toolbarBg = if (isIncognito) ChromeIncognitoSurface else MaterialTheme.colorScheme.surface
+    val extensionsList by viewModel.extensions.collectAsState()
+    val enabledExtCount = remember(extensionsList) { extensionsList.count { it.isEnabled } }
+    val activeThemeToolbarColor = remember(extensionsList, isIncognito) {
+        if (isIncognito) null
+        else extensionsList.firstOrNull { it.isEnabled && it.hasTheme }
+            ?.themeToolbarColor
+            ?.let { parseHexColorOrNull(it) }
+    }
+    val toolbarBg = when {
+        isIncognito -> ChromeIncognitoSurface
+        activeThemeToolbarColor != null -> activeThemeToolbarColor
+        else -> MaterialTheme.colorScheme.surface
+    }
     val omniboxBg = if (isIncognito) ChromeIncognitoOmnibox else MaterialTheme.colorScheme.surfaceContainer
-    val contentTint = if (isIncognito) ChromeIncognitoText else MaterialTheme.colorScheme.onSurface
-    val subTint = if (isIncognito) ChromeIncognitoSubtext else MaterialTheme.colorScheme.onSurfaceVariant
+    val contentTint = when {
+        isIncognito -> ChromeIncognitoText
+        activeThemeToolbarColor != null -> if (activeThemeToolbarColor.luminance() < 0.45f) Color.White else Color(0xFF111827)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val subTint = when {
+        isIncognito -> ChromeIncognitoSubtext
+        activeThemeToolbarColor != null -> contentTint.copy(alpha = 0.78f)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     var isOmniboxFocused by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -1876,42 +1913,18 @@ fun TabletOrMobileToolbar(
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    val extensionsList by viewModel.extensions.collectAsState()
-                    val enabledExtCount = remember(extensionsList) { extensionsList.count { it.isEnabled } }
+                    TopToolbarExtensionStrip(
+                        viewModel = viewModel,
+                        activeWebView = activeWebView,
+                        maxPinnedIcons = if (isTablet) 3 else if (isCompactToolbarWidth) 1 else 2,
+                        buttonSize = if (isTablet) 44.dp else 36.dp,
+                        iconTint = contentTint,
+                        accentTint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary,
+                        isIncognito = isIncognito,
+                        buttonTestTag = "toolbar_extensions_button"
+                    )
 
                     if (isTablet) {
-                        val extInteraction = remember { MutableInteractionSource() }
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .browserSurface(
-                                    isActive = enabledExtCount > 0,
-                                    shape = CircleShape,
-                                    isIncognito = isIncognito,
-                                    elevation = 0.dp
-                                )
-                                .clickable(
-                                    interactionSource = extInteraction,
-                                    indication = ripple(bounded = true)
-                                ) { viewModel.setExtensionsHubVisible(true) }
-                                .testTag("toolbar_extensions_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (enabledExtCount > 0) {
-                                        Badge { Text(enabledExtCount.toString(), fontSize = 10.sp) }
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Extension,
-                                    contentDescription = stringResource(R.string.menu_extensions),
-                                    tint = if (enabledExtCount > 0) MaterialTheme.colorScheme.primary else contentTint,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
                         Spacer(modifier = Modifier.width(4.dp))
                         val shieldInteraction = remember { MutableInteractionSource() }
                         Box(
@@ -4319,6 +4332,7 @@ fun DesktopBrowserLayout(
                 onShowSecurityDashboard = onShowSecurityDashboard,
                 onOpenFindInPage = onOpenFindInPage,
                 context = context,
+                activeWebView = webViewPool[activeTab.id],
                 addressBarFocusRequester = addressBarFocusRequester,
                 onAddressFocusChanged = onAddressFocusChanged
             )
@@ -5028,6 +5042,7 @@ fun DesktopToolbar(
     onShowSecurityDashboard: () -> Unit,
     onOpenFindInPage: () -> Unit,
     context: Context,
+    activeWebView: WebView? = null,
     addressBarFocusRequester: FocusRequester,
     onAddressFocusChanged: (Boolean) -> Unit = {}
 ) {
@@ -5042,10 +5057,28 @@ fun DesktopToolbar(
     val currentOrientation by viewModel.screenOrientationMode.collectAsState()
     val desktopZoomScale by viewModel.desktopZoomScale.collectAsState()
     val isIncognito = activeTab.isPrivate
-    val toolbarBg = if (isIncognito) ChromeIncognitoSurface else MaterialTheme.colorScheme.surface
+    val activeThemeToolbarColor = remember(extensionsList, isIncognito) {
+        if (isIncognito) null
+        else extensionsList.firstOrNull { it.isEnabled && it.hasTheme }
+            ?.themeToolbarColor
+            ?.let { parseHexColorOrNull(it) }
+    }
+    val toolbarBg = when {
+        isIncognito -> ChromeIncognitoSurface
+        activeThemeToolbarColor != null -> activeThemeToolbarColor
+        else -> MaterialTheme.colorScheme.surface
+    }
     val omniboxBg = if (isIncognito) ChromeIncognitoOmnibox else MaterialTheme.colorScheme.surfaceContainer
-    val contentTint = if (isIncognito) ChromeIncognitoText else MaterialTheme.colorScheme.onSurface
-    val subTint = if (isIncognito) ChromeIncognitoSubtext else MaterialTheme.colorScheme.onSurfaceVariant
+    val contentTint = when {
+        isIncognito -> ChromeIncognitoText
+        activeThemeToolbarColor != null -> if (activeThemeToolbarColor.luminance() < 0.45f) Color.White else Color(0xFF111827)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val subTint = when {
+        isIncognito -> ChromeIncognitoSubtext
+        activeThemeToolbarColor != null -> contentTint.copy(alpha = 0.78f)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     val accentTint = if (isIncognito) ChromeIncognitoAccent else MaterialTheme.colorScheme.primary
     val canNavigateBack = activeTab.canGoBack || (activeTab.url.isNotBlank() && activeTab.url != "about:blank")
 
@@ -5288,29 +5321,16 @@ fun DesktopToolbar(
                             }
                         }
 
-                        if (!isMobileDesktop) {
-                            IconButton(
-                                onClick = { viewModel.setExtensionsHubVisible(true) },
-                                modifier = Modifier
-                                    .size(navBtnSize)
-                                    .testTag("desktop_extensions_button")
-                            ) {
-                                BadgedBox(
-                                    badge = {
-                                        if (enabledExtCount > 0) {
-                                            Badge { Text(enabledExtCount.toString(), fontSize = 10.sp) }
-                                        }
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Extension,
-                                        contentDescription = "Extensions",
-                                        tint = if (enabledExtCount > 0) accentTint else subTint,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
+                        TopToolbarExtensionStrip(
+                            viewModel = viewModel,
+                            activeWebView = activeWebView,
+                            maxPinnedIcons = if (isMobileDesktop) 1 else 3,
+                            buttonSize = navBtnSize,
+                            iconTint = subTint,
+                            accentTint = accentTint,
+                            isIncognito = isIncognito,
+                            buttonTestTag = "desktop_extensions_button"
+                        )
 
                         val isDesktopShortcutVisible by viewModel.shortcutBarVisible.collectAsState()
                         if (!isCompactDesktop) {

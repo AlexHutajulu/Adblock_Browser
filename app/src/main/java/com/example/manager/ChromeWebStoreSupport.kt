@@ -1,6 +1,9 @@
 package com.example.manager
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -9,19 +12,26 @@ import java.util.Locale
 
 /**
  * Chrome Web Store & Manifest V2/V3 package compatibility layer:
+ * - Detects Chrome Web Store URLs and Chrome download/switch prompts so WebView installs directly.
  * - Unpacks CRX2 & CRX3 binary headers into standard ZIP payloads with strict bounds validation.
  * - Extracts 32-char Chrome Web Store extension IDs from store URLs or direct IDs.
  * - Resolves WebExtension `__MSG_<key>__` i18n placeholders from `_locales/<lang>/messages.json`.
- * - Bundles relative CSS/JS assets into a self-contained popup HTML snapshot for `action.default_popup`.
+ * - Extracts Chrome Theme colors/wallpapers, extension icons, and self-contained popup/new-tab HTML.
  * - Builds an isolated `chrome.*` / `browser.*` WebExtension runtime shim using closure-private
- *   storage (never touching host page `localStorage`).
+ *   storage (never touching host page storage) plus optional WebMessage bridge for `tabs`, `proxy`,
+ *   `scripting`, and persisted `storage`.
  */
 object ChromeWebStoreSupport {
 
     const val CHROME_WEB_STORE_HOME_URL = "https://chromewebstore.google.com/"
-    const val MAX_BINARY_PACKAGE_BYTES = 12 * 1024 * 1024 // 12 MiB cap
+    const val MAX_BINARY_PACKAGE_BYTES = 20 * 1024 * 1024 // 20 MiB cap
     const val MAX_CRX_HEADER_BYTES = 1 * 1024 * 1024      // 1 MiB header cap
-    const val MAX_POPUP_HTML_BYTES = 256 * 1024           // 256 KiB inline popup cap
+    const val MAX_POPUP_HTML_BYTES = 1024 * 1024          // 1 MiB inline popup cap
+    const val MAX_NEWTAB_HTML_BYTES = 1024 * 1024         // 1 MiB inline new-tab cap
+    const val MAX_ICON_DATA_URI_BYTES = 64 * 1024         // 64 KiB toolbar icon cap
+    const val MAX_THEME_BG_DATA_URI_BYTES = 384 * 1024    // 384 KiB theme wallpaper cap
+    const val MAX_INLINE_IMG_ASSET_BYTES = 128 * 1024     // 128 KiB per inline popup/newtab image
+    const val MAX_BACKGROUND_JS_BYTES = 384 * 1024        // 384 KiB background script cap
 
     private val CHROME_EXT_ID_REGEX = Regex("^[a-p]{32}$")
     private val MSG_PLACEHOLDER_REGEX = Regex("__MSG_([A-Za-z0-9_@]+)__")
@@ -33,6 +43,62 @@ object ChromeWebStoreSupport {
         """<link\b[^>]*\brel\s*=\s*["']stylesheet["'][^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>|<link\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*\brel\s*=\s*["']stylesheet["'][^>]*>""",
         RegexOption.IGNORE_CASE
     )
+    private val IMG_SRC_REGEX = Regex(
+        """(<img\b[^>]*\bsrc\s*=\s*["'])([^"']+)(["'][^>]*>)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CSS_URL_REGEX = Regex(
+        """url\(\s*["']?([^"')]+?)["']?\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isChromeWebStoreUrl(url: String?): Boolean {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        return try {
+            val uri = Uri.parse(trimmed)
+            val host = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+            when (host) {
+                "chromewebstore.google.com" -> true
+                "chrome.google.com" -> {
+                    val path = uri.path?.lowercase(Locale.US).orEmpty()
+                    path.startsWith("/webstore")
+                }
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Returns true if [url] is a redirect or prompt trying to send the user to download/open
+     * Google Chrome instead of installing an extension in this browser.
+     */
+    fun isChromeInstallPromptUrl(url: String?): Boolean {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase(Locale.US)
+        if (lower.startsWith("market://") && lower.contains("com.android.chrome")) return true
+        if (lower.startsWith("intent://") && (lower.contains("com.android.chrome") || lower.contains("google.com/chrome"))) {
+            return true
+        }
+        return try {
+            val uri = Uri.parse(trimmed)
+            val host = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+            val path = uri.path?.lowercase(Locale.US).orEmpty()
+            when {
+                (host == "www.google.com" || host == "google.com") &&
+                    (path == "/chrome" || path.startsWith("/chrome/")) -> true
+                host == "chrome.google.com" && (path == "/chrome" || path.startsWith("/chrome/")) -> true
+                host == "play.google.com" && path.contains("/store/apps/details") &&
+                    uri.getQueryParameter("id")?.equals("com.android.chrome", ignoreCase = true) == true -> true
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     /**
      * Extracts a valid 32-character Chrome Web Store extension ID (`[a-p]{32}`) from:
@@ -66,7 +132,6 @@ object ChromeWebStoreSupport {
             val detailIdx = segments.indexOfFirst { it.equals("detail", ignoreCase = true) }
             if (detailIdx < 0) return null
 
-            // Check segments after "detail" for a valid 32-char Chrome extension ID.
             for (i in (detailIdx + 1) until segments.size) {
                 val candidate = segments[i].lowercase(Locale.US)
                 if (CHROME_EXT_ID_REGEX.matches(candidate)) {
@@ -228,13 +293,123 @@ object ChromeWebStoreSupport {
         }
     }
 
+    fun parseChromeRgbColorToHex(arr: JSONArray?): String {
+        if (arr == null || arr.length() < 3) return ""
+        val r = arr.optInt(0, -1)
+        val g = arr.optInt(1, -1)
+        val b = arr.optInt(2, -1)
+        if (r !in 0..255 || g !in 0..255 || b !in 0..255) return ""
+        return String.format(Locale.US, "#%02X%02X%02X", r, g, b)
+    }
+
+    fun guessImageMimeType(path: String): String {
+        val lower = path.lowercase(Locale.US)
+        return when {
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".svg") -> "image/svg+xml"
+            lower.endsWith(".gif") -> "image/gif"
+            lower.endsWith(".ico") -> "image/x-icon"
+            else -> "image/png"
+        }
+    }
+
     /**
-     * Builds a self-contained HTML popup snapshot by inlining local relative CSS and JS references
-     * present inside [bundledFiles], bounded to [MAX_POPUP_HTML_BYTES].
+     * Converts a bundled binary image (PNG/JPG/WebP/SVG) into a bounded `data:` URI.
+     * For oversized raster images (e.g. 4K Chrome theme wallpapers), attempts to downsample via
+     * Android [BitmapFactory] into a lightweight JPEG/PNG so encrypted preferences stay fast.
+     */
+    fun encodeImageAssetToDataUri(
+        path: String,
+        bytes: ByteArray,
+        maxDataUriBytes: Int,
+        maxDimensionPx: Int = 1080
+    ): String {
+        if (bytes.isEmpty()) return ""
+        val mime = guessImageMimeType(path)
+        val directB64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val directUri = "data:$mime;base64,$directB64"
+        if (directUri.length <= maxDataUriBytes) {
+            return directUri
+        }
+        if (mime == "image/svg+xml") {
+            return ""
+        }
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return ""
+            var sample = 1
+            while ((opts.outWidth / sample) > maxDimensionPx || (opts.outHeight / sample) > maxDimensionPx) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return ""
+            try {
+                val out = ByteArrayOutputStream()
+                val format = if (maxDimensionPx <= 128) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                val quality = if (format == Bitmap.CompressFormat.JPEG) 78 else 100
+                bmp.compress(format, quality, out)
+                val compressed = out.toByteArray()
+                val outMime = if (format == Bitmap.CompressFormat.JPEG) "image/jpeg" else "image/png"
+                val uri = "data:$outMime;base64," + Base64.encodeToString(compressed, Base64.NO_WRAP)
+                if (uri.length <= maxDataUriBytes) uri else ""
+            } finally {
+                bmp.recycle()
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    /**
+     * Selects the best extension icon path from `action.default_icon`, `browser_action.default_icon`,
+     * or top-level `icons` in `manifest.json`.
+     */
+    fun extractBestIconPath(manifest: JSONObject): String {
+        fun fromIconField(raw: Any?): String {
+            return when (raw) {
+                is String -> raw.trim()
+                is JSONObject -> {
+                    val preferredSizes = listOf("128", "96", "64", "48", "32", "24", "16")
+                    preferredSizes.firstNotNullOfOrNull { size ->
+                        raw.optString(size, "").trim().takeIf { it.isNotEmpty() }
+                    } ?: run {
+                        val keys = raw.keys()
+                        var fallback = ""
+                        while (keys.hasNext()) {
+                            val v = raw.optString(keys.next(), "").trim()
+                            if (v.isNotEmpty()) {
+                                fallback = v
+                                break
+                            }
+                        }
+                        fallback
+                    }
+                }
+                else -> ""
+            }
+        }
+
+        val actionIcon = fromIconField(manifest.optJSONObject("action")?.opt("default_icon"))
+        if (actionIcon.isNotEmpty()) return actionIcon
+        val browserActionIcon = fromIconField(manifest.optJSONObject("browser_action")?.opt("default_icon"))
+        if (browserActionIcon.isNotEmpty()) return browserActionIcon
+        val pageActionIcon = fromIconField(manifest.optJSONObject("page_action")?.opt("default_icon"))
+        if (pageActionIcon.isNotEmpty()) return pageActionIcon
+        return fromIconField(manifest.opt("icons"))
+    }
+
+    /**
+     * Builds a self-contained HTML snapshot (for `action.default_popup` or `chrome_url_overrides.newtab`)
+     * by inlining local relative CSS, JS, and small image assets from [bundledFiles] / [binaryAssets].
      */
     fun buildSelfContainedPopupHtml(
         popupPath: String,
-        bundledFiles: Map<String, String>
+        bundledFiles: Map<String, String>,
+        binaryAssets: Map<String, ByteArray> = emptyMap(),
+        maxHtmlBytes: Int = MAX_POPUP_HTML_BYTES
     ): String {
         val cleanPath = BrowserExtensionManager.sanitizeZipEntryName(popupPath) ?: return ""
         val rawHtml = findInBundle(bundledFiles, cleanPath) ?: return ""
@@ -247,7 +422,27 @@ object ChromeWebStoreSupport {
             } else {
                 val resolved = resolveRelativeBundlePath(baseDir, href)
                 val css = resolved?.let { findInBundle(bundledFiles, it) }
-                if (css != null) "<style>\n$css\n</style>" else ""
+                if (css != null) {
+                    val cssDir = resolved.substringBeforeLast('/', "")
+                    val inlinedCss = inlineCssImageUrls(css, cssDir, binaryAssets)
+                    "<style>\n$inlinedCss\n</style>"
+                } else ""
+            }
+        }
+
+        inlined = IMG_SRC_REGEX.replace(inlined) { m ->
+            val prefix = m.groupValues[1]
+            val src = m.groupValues[2].trim()
+            val suffix = m.groupValues[3]
+            if (src.startsWith("data:", true) || src.startsWith("http://", true) || src.startsWith("https://", true)) {
+                m.value
+            } else {
+                val resolved = resolveRelativeBundlePath(baseDir, src)
+                val imgBytes = resolved?.let { findBinaryInBundle(binaryAssets, it) }
+                val dataUri = if (resolved != null && imgBytes != null) {
+                    encodeImageAssetToDataUri(resolved, imgBytes, MAX_INLINE_IMG_ASSET_BYTES, maxDimensionPx = 512)
+                } else ""
+                if (dataUri.isNotEmpty()) "$prefix$dataUri$suffix" else m.value
             }
         }
 
@@ -267,7 +462,28 @@ object ChromeWebStoreSupport {
             }
         }
 
-        return if (inlined.toByteArray(Charsets.UTF_8).size <= MAX_POPUP_HTML_BYTES) inlined else ""
+        return if (inlined.toByteArray(Charsets.UTF_8).size <= maxHtmlBytes) inlined else ""
+    }
+
+    private fun inlineCssImageUrls(
+        css: String,
+        cssDir: String,
+        binaryAssets: Map<String, ByteArray>
+    ): String {
+        if (binaryAssets.isEmpty() || !css.contains("url(", ignoreCase = true)) return css
+        return CSS_URL_REGEX.replace(css) { m ->
+            val ref = m.groupValues[1].trim()
+            if (ref.startsWith("data:", true) || ref.startsWith("http://", true) || ref.startsWith("https://", true)) {
+                m.value
+            } else {
+                val resolved = resolveRelativeBundlePath(cssDir, ref)
+                val imgBytes = resolved?.let { findBinaryInBundle(binaryAssets, it) }
+                val dataUri = if (resolved != null && imgBytes != null) {
+                    encodeImageAssetToDataUri(resolved, imgBytes, MAX_INLINE_IMG_ASSET_BYTES, maxDimensionPx = 512)
+                } else ""
+                if (dataUri.isNotEmpty()) "url(\"$dataUri\")" else m.value
+            }
+        }
     }
 
     private fun resolveRelativeBundlePath(baseDir: String, rawRef: String): String? {
@@ -288,14 +504,27 @@ object ChromeWebStoreSupport {
         }?.value
     }
 
+    internal fun findBinaryInBundle(binaryAssets: Map<String, ByteArray>, cleanPath: String): ByteArray? {
+        binaryAssets[cleanPath]?.let { return it }
+        return binaryAssets.entries.firstOrNull { (k, _) ->
+            k.equals(cleanPath, ignoreCase = true) || k.endsWith("/$cleanPath", ignoreCase = true)
+        }?.value
+    }
+
     /**
-     * Generates an isolated `chrome.*` & `browser.*` WebExtension API shim for content scripts and
-     * popup pages. All storage lives inside a closure-private `Object.create(null)` map so host
-     * page `localStorage` is never touched or polluted.
+     * Generates an isolated `chrome.*` & `browser.*` WebExtension API shim for content scripts,
+     * feature popups, and New Tab override pages. All storage lives inside a closure-private
+     * `Object.create(null)` map (never touching host page browser storage) and optionally syncs
+     * to a sandboxed native WebMessage bridge (`bridgePortName`) for persistent storage, `tabs`,
+     * `scripting`, and real WebView `proxy` routing.
      */
     fun buildWebExtensionApiShim(
         extension: BrowserExtension,
-        localeMessages: Map<String, String> = emptyMap()
+        localeMessages: Map<String, String> = emptyMap(),
+        activeTabUrl: String = "",
+        activeTabTitle: String = "",
+        initialStorageJson: String = "{}",
+        bridgePortName: String = ""
     ): String {
         val extId = extension.chromeStoreId.ifBlank { extension.id }
         val manifestObj = JSONObject().apply {
@@ -309,7 +538,15 @@ object ChromeWebStoreSupport {
         localeMessages.entries.take(256).forEach { (k, v) ->
             localeObj.put(k, v)
         }
+        val safeStorageJson = try {
+            JSONObject(initialStorageJson.ifBlank { "{}" }).toString()
+        } catch (_: Exception) {
+            "{}"
+        }
         val quotedId = JSONObject.quote(extId)
+        val quotedTabUrl = JSONObject.quote(activeTabUrl)
+        val quotedTabTitle = JSONObject.quote(activeTabTitle)
+        val quotedBridgePort = JSONObject.quote(bridgePortName)
         val manifestJson = manifestObj.toString()
         val localeJson = localeObj.toString()
 
@@ -318,10 +555,40 @@ object ChromeWebStoreSupport {
                 var __extId = $quotedId;
                 var __manifest = $manifestJson;
                 var __messages = $localeJson;
+                var __activeTabUrl = $quotedTabUrl;
+                var __activeTabTitle = $quotedTabTitle;
+                var __bridgePortName = $quotedBridgePort;
+                var __bridgePort = (__bridgePortName && window[__bridgePortName]) ? window[__bridgePortName] : null;
+                if (__bridgePortName && __bridgePort) {
+                    try { delete window[__bridgePortName]; } catch (e) {}
+                }
                 var __msgListeners = [];
-                function createStorageArea() {
+                var __proxyChangeListeners = [];
+                var __actionClickListeners = [];
+                var __pendingProxyState = { levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } };
+                function __postNative(cmd, payload) {
+                    if (!__bridgePort) return false;
+                    try {
+                        __bridgePort.postMessage(JSON.stringify({ cmd: cmd, extId: __extId, payload: payload || {} }));
+                        return true;
+                    } catch (e) { return false; }
+                }
+                function createStorageArea(initialSeed, persistToNative) {
                     var __areaStore = Object.create(null);
+                    try {
+                        if (initialSeed && typeof initialSeed === 'object') {
+                            Object.keys(initialSeed).forEach(function(k) { __areaStore[k] = initialSeed[k]; });
+                        }
+                    } catch (e) {}
                     var __changeListeners = [];
+                    function __flushStorage() {
+                        if (!persistToNative) return;
+                        try {
+                            var snap = {};
+                            Object.keys(__areaStore).forEach(function(k) { snap[k] = __areaStore[k]; });
+                            __postNative('storage_save', { data: JSON.stringify(snap) });
+                        } catch (e) {}
+                    }
                     function getImpl(keys, cb) {
                         var res = {};
                         try {
@@ -353,6 +620,7 @@ object ChromeWebStoreSupport {
                                 });
                             }
                         } catch (e) {}
+                        __flushStorage();
                         __changeListeners.forEach(function(fn) { try { fn(changes, 'local'); } catch (e) {} });
                         if (typeof cb === 'function') { try { cb(); } catch (e) {} return; }
                         return Promise.resolve();
@@ -360,11 +628,13 @@ object ChromeWebStoreSupport {
                     function removeImpl(keys, cb) {
                         var list = Array.isArray(keys) ? keys : [keys];
                         list.forEach(function(k) { delete __areaStore[String(k)]; });
+                        __flushStorage();
                         if (typeof cb === 'function') { try { cb(); } catch (e) {} return; }
                         return Promise.resolve();
                     }
                     function clearImpl(cb) {
                         Object.keys(__areaStore).forEach(function(k) { delete __areaStore[k]; });
+                        __flushStorage();
                         if (typeof cb === 'function') { try { cb(); } catch (e) {} return; }
                         return Promise.resolve();
                     }
@@ -379,8 +649,21 @@ object ChromeWebStoreSupport {
                         }
                     };
                 }
-                var __localArea = createStorageArea();
-                var __syncArea = createStorageArea();
+                var __localArea = createStorageArea($safeStorageJson, true);
+                var __syncArea = createStorageArea($safeStorageJson, true);
+                var __actionApi = {
+                    setBadgeText: function(_d, cb) { if (typeof cb === 'function') try { cb(); } catch (e) {} return Promise.resolve(); },
+                    setBadgeBackgroundColor: function(_d, cb) { if (typeof cb === 'function') try { cb(); } catch (e) {} return Promise.resolve(); },
+                    setTitle: function(_d, cb) { if (typeof cb === 'function') try { cb(); } catch (e) {} return Promise.resolve(); },
+                    setIcon: function(_d, cb) { if (typeof cb === 'function') try { cb(); } catch (e) {} return Promise.resolve(); },
+                    onClicked: {
+                        addListener: function(fn) { if (typeof fn === 'function') __actionClickListeners.push(fn); },
+                        removeListener: function(fn) { __actionClickListeners = __actionClickListeners.filter(function(x) { return x !== fn; }); }
+                    }
+                };
+                function __noopEvent() {
+                    return { addListener: function() {}, removeListener: function() {}, hasListener: function() { return false; } };
+                }
                 return {
                     runtime: {
                         id: __extId,
@@ -395,13 +678,16 @@ object ChromeWebStoreSupport {
                             var respValue;
                             __msgListeners.forEach(function(fn) {
                                 try {
-                                    fn(message, { id: __extId, url: window.location ? window.location.href : '' }, function(r) {
+                                    fn(message, { id: __extId, url: __activeTabUrl || (window.location ? window.location.href : '') }, function(r) {
                                         handled = true;
                                         respValue = r;
                                         if (typeof cb === 'function') { try { cb(r); } catch (e) {} }
                                     });
                                 } catch (e) {}
                             });
+                            if (!handled) {
+                                __postNative('runtime_message', { message: message });
+                            }
                             if (typeof cb === 'function') {
                                 if (!handled) { try { cb(undefined); } catch (e) {} }
                                 return;
@@ -411,6 +697,11 @@ object ChromeWebStoreSupport {
                         onMessage: {
                             addListener: function(fn) { if (typeof fn === 'function') __msgListeners.push(fn); },
                             removeListener: function(fn) { __msgListeners = __msgListeners.filter(function(x) { return x !== fn; }); }
+                        },
+                        onInstalled: __noopEvent(),
+                        onStartup: __noopEvent(),
+                        connect: function() {
+                            return { name: '', postMessage: function() {}, disconnect: function() {}, onMessage: __noopEvent(), onDisconnect: __noopEvent() };
                         }
                     },
                     storage: {
@@ -437,16 +728,121 @@ object ChromeWebStoreSupport {
                     },
                     tabs: {
                         query: function(_q, cb) {
+                            var tabUrl = __activeTabUrl || ((window.location && window.location.href) ? window.location.href : '');
+                            var tabTitle = __activeTabTitle || ((document && document.title) ? document.title : '');
                             var tabs = [{
                                 id: 1,
                                 active: true,
                                 currentWindow: true,
-                                url: (window.location && window.location.href) ? window.location.href : '',
-                                title: (document && document.title) ? document.title : ''
+                                url: tabUrl,
+                                title: tabTitle
                             }];
                             if (typeof cb === 'function') { try { cb(tabs); } catch (e) {} return; }
                             return Promise.resolve(tabs);
+                        },
+                        create: function(props, cb) {
+                            var targetUrl = (props && props.url) ? String(props.url) : '';
+                            if (targetUrl) __postNative('tabs_create', { url: targetUrl });
+                            var created = { id: 2, active: true, url: targetUrl };
+                            if (typeof cb === 'function') { try { cb(created); } catch (e) {} return; }
+                            return Promise.resolve(created);
+                        },
+                        update: function(tabIdOrProps, maybeProps, cb) {
+                            var props = (typeof tabIdOrProps === 'object') ? tabIdOrProps : (maybeProps || {});
+                            var callback = (typeof maybeProps === 'function') ? maybeProps : cb;
+                            var targetUrl = (props && props.url) ? String(props.url) : '';
+                            if (targetUrl) __postNative('tabs_update', { url: targetUrl });
+                            var updated = { id: 1, active: true, url: targetUrl };
+                            if (typeof callback === 'function') { try { callback(updated); } catch (e) {} return; }
+                            return Promise.resolve(updated);
+                        },
+                        reload: function(_tabId, cb) {
+                            __postNative('tabs_reload', {});
+                            if (typeof cb === 'function') { try { cb(); } catch (e) {} return; }
+                            return Promise.resolve();
+                        },
+                        sendMessage: function(_tabId, message, cb) {
+                            __postNative('tabs_send_message', { message: message });
+                            if (typeof cb === 'function') { try { cb(undefined); } catch (e) {} return; }
+                            return Promise.resolve(undefined);
+                        },
+                        insertCSS: function(tabIdOrDetails, maybeDetails, cb) {
+                            var details = (typeof tabIdOrDetails === 'object') ? tabIdOrDetails : (maybeDetails || {});
+                            var callback = (typeof maybeDetails === 'function') ? maybeDetails : cb;
+                            if (details && details.code) __postNative('insert_css', { css: String(details.code) });
+                            if (typeof callback === 'function') { try { callback(); } catch (e) {} return; }
+                            return Promise.resolve();
+                        },
+                        onUpdated: __noopEvent(),
+                        onActivated: __noopEvent()
+                    },
+                    scripting: {
+                        executeScript: function(injection, cb) {
+                            var code = '';
+                            if (injection && typeof injection.func === 'function') {
+                                var argsJson = JSON.stringify(Array.isArray(injection.args) ? injection.args : []);
+                                code = '(' + injection.func.toString() + ').apply(null, ' + argsJson + ');';
+                            }
+                            if (code) __postNative('execute_script', { code: code });
+                            if (typeof cb === 'function') { try { cb([]); } catch (e) {} return; }
+                            return Promise.resolve([]);
+                        },
+                        insertCSS: function(injection, cb) {
+                            if (injection && injection.css) __postNative('insert_css', { css: String(injection.css) });
+                            if (typeof cb === 'function') { try { cb(); } catch (e) {} return; }
+                            return Promise.resolve();
                         }
+                    },
+                    proxy: {
+                        settings: {
+                            set: function(details, cb) {
+                                __pendingProxyState = { levelOfControl: 'controlled_by_this_extension', value: (details && details.value) ? details.value : details };
+                                __postNative('proxy_set', details || {});
+                                __proxyChangeListeners.forEach(function(fn) { try { fn(__pendingProxyState); } catch (e) {} });
+                                if (typeof cb === 'function') { try { cb(); } catch (e) {} return; }
+                                return Promise.resolve();
+                            },
+                            get: function(_details, cb) {
+                                if (typeof cb === 'function') { try { cb(__pendingProxyState); } catch (e) {} return; }
+                                return Promise.resolve(__pendingProxyState);
+                            },
+                            clear: function(_details, cb) {
+                                __pendingProxyState = { levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } };
+                                __postNative('proxy_clear', {});
+                                __proxyChangeListeners.forEach(function(fn) { try { fn(__pendingProxyState); } catch (e) {} });
+                                if (typeof cb === 'function') { try { cb(); } catch (e) {} return; }
+                                return Promise.resolve();
+                            },
+                            onChange: {
+                                addListener: function(fn) { if (typeof fn === 'function') __proxyChangeListeners.push(fn); },
+                                removeListener: function(fn) { __proxyChangeListeners = __proxyChangeListeners.filter(function(x) { return x !== fn; }); }
+                            }
+                        },
+                        onProxyError: __noopEvent()
+                    },
+                    action: __actionApi,
+                    browserAction: __actionApi,
+                    pageAction: __actionApi,
+                    permissions: {
+                        contains: function(_p, cb) {
+                            if (typeof cb === 'function') { try { cb(true); } catch (e) {} return; }
+                            return Promise.resolve(true);
+                        },
+                        request: function(_p, cb) {
+                            if (typeof cb === 'function') { try { cb(true); } catch (e) {} return; }
+                            return Promise.resolve(true);
+                        }
+                    },
+                    alarms: {
+                        create: function() {},
+                        clear: function(_n, cb) { if (typeof cb === 'function') try { cb(true); } catch (e) {} return Promise.resolve(true); },
+                        onAlarm: __noopEvent()
+                    },
+                    webRequest: {
+                        onBeforeRequest: __noopEvent(),
+                        onBeforeSendHeaders: __noopEvent(),
+                        onHeadersReceived: __noopEvent(),
+                        onAuthRequired: __noopEvent()
                     }
                 };
             })();

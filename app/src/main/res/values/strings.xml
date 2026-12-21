@@ -525,4 +525,23 @@
     <string name="ext_cws_banner_install">Pasang</string>
     <string name="ext_cws_banner_manage">Kelola</string>
     <string name="ext_popup_sandbox_subtitle">Popup WebExtension terisolasi (tanpa akses file lokal)</string>
+    <string name="ext_cws_open_detail_hint">Buka halaman detail ekstensi terlebih dahulu untuk memasangnya langsung di browser ini</string>
+    <string name="ext_toolbar_menu_title">Ekstensi Aktif</string>
+    <string name="ext_toolbar_menu_empty">Belum ada ekstensi aktif</string>
+    <string name="ext_toolbar_manage_all">Kelola Ekstensi</string>
+    <string name="ext_toolbar_open_store">Buka Chrome Web Store</string>
+    <string name="ext_badge_vpn">VPN/Proxy</string>
+    <string name="ext_badge_theme">Tema Beranda</string>
+    <string name="ext_badge_newtab">Halaman Utama</string>
+    <string name="ext_vpn_connected">VPN/Proxy Aktif: %1$s</string>
+    <string name="ext_vpn_disconnected">Proxy/VPN belum terhubung</string>
+    <string name="ext_vpn_disconnect">Putuskan</string>
+    <string name="ext_vpn_connect">Hubungkan Proxy</string>
+    <string name="ext_vpn_manual_title">Atur Proxy Ekstensi (HTTP/HTTPS/SOCKS5)</string>
+    <string name="ext_vpn_server_placeholder">https://proxy.example.com:443 atau socks5://host:1080</string>
+    <string name="ext_vpn_username_placeholder">Username (opsional)</string>
+    <string name="ext_vpn_password_placeholder">Password (opsional)</string>
+    <string name="ext_home_theme_active">Tema: %1$s</string>
+    <string name="ext_home_theme_default">Beranda Standar</string>
+    <string name="ext_popup_run_on_page">Jalankan di Halaman Ini</string>
 </resources>

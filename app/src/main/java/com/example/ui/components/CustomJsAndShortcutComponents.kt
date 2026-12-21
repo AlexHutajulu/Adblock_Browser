@@ -163,12 +163,16 @@ fun ChromeShortcutAndJsBar(
                         contentColor = chipContent,
                         testTag = "pinned_ext_${ext.id}",
                         onClick = {
-                            BrowserExtensionManager.executeExtensionInWebView(
-                                webView = activeWebView,
-                                extension = ext,
-                                isManualTrigger = true
-                            ) { msg ->
-                                Toast.makeText(context, "${ext.name}: $msg", Toast.LENGTH_SHORT).show()
+                            if (ext.hasPopupUi || ext.hasTheme || ext.hasNewTabOverride) {
+                                viewModel.openExtensionPopup(ext)
+                            } else {
+                                BrowserExtensionManager.executeExtensionInWebView(
+                                    webView = activeWebView,
+                                    extension = ext,
+                                    isManualTrigger = true
+                                ) { msg ->
+                                    Toast.makeText(context, "${ext.name}: $msg", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     )

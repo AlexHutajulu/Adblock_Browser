@@ -2959,8 +2959,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _showExtensionsHub = MutableStateFlow(false)
     val showExtensionsHub = _showExtensionsHub.asStateFlow()
 
+    private val _activePopupExtension = MutableStateFlow<com.example.manager.BrowserExtension?>(null)
+    val activePopupExtension = _activePopupExtension.asStateFlow()
+
+    val activeExtensionProxy = com.example.manager.ExtensionProxyManager.activeProxy
+
     fun setExtensionsHubVisible(visible: Boolean) {
         _showExtensionsHub.value = visible
+    }
+
+    fun openExtensionPopup(extension: com.example.manager.BrowserExtension) {
+        _activePopupExtension.value = extension
+    }
+
+    fun closeExtensionPopup() {
+        _activePopupExtension.value = null
     }
 
     private val _showPasswordVaultDialog = MutableStateFlow(false)
@@ -2971,8 +2984,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleExtensionEnabled(extensionId: String) {
-        val updated = _extensions.value.map {
-            if (it.id == extensionId) it.copy(isEnabled = !it.isEnabled) else it
+        val target = _extensions.value.firstOrNull { it.id == extensionId } ?: return
+        val nextEnabled = !target.isEnabled
+        if (!nextEnabled) {
+            com.example.manager.ExtensionProxyManager.clearProxyOverride(extensionId)
+        }
+        val updated = _extensions.value.map { ext ->
+            when {
+                ext.id == extensionId -> ext.copy(isEnabled = nextEnabled)
+                nextEnabled && target.hasTheme && ext.hasTheme -> ext.copy(isEnabled = false)
+                nextEnabled && target.hasNewTabOverride && ext.hasNewTabOverride -> ext.copy(isEnabled = false)
+                else -> ext
+            }
         }
         com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)
         _extensions.value = updated
@@ -3007,6 +3030,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteExtension(extensionId: String) {
+        val target = _extensions.value.firstOrNull { it.id == extensionId }
+        com.example.manager.ExtensionProxyManager.clearProxyOverride(extensionId)
+        com.example.manager.ExtensionProxyManager.clearExtensionStorage(
+            getApplication(),
+            target?.chromeStoreId?.ifBlank { extensionId } ?: extensionId
+        )
+        if (_activePopupExtension.value?.id == extensionId) {
+            _activePopupExtension.value = null
+        }
         val updated = _extensions.value.filterNot { it.id == extensionId }
         com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)
         _extensions.value = updated
@@ -3087,6 +3119,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         safeExt
                     }
                     val map = _extensions.value.associateBy { it.id }.toMutableMap()
+                    if (installed.isEnabled && installed.hasTheme) {
+                        map.entries.forEach { (k, v) ->
+                            if (v.hasTheme && k != installed.id) map[k] = v.copy(isEnabled = false)
+                        }
+                    }
+                    if (installed.isEnabled && installed.hasNewTabOverride) {
+                        map.entries.forEach { (k, v) ->
+                            if (v.hasNewTabOverride && k != installed.id) map[k] = v.copy(isEnabled = false)
+                        }
+                    }
                     map[installed.id] = installed
                     val updated = map.values.toList()
                     com.example.manager.BrowserExtensionManager.saveExtensions(getApplication(), updated)

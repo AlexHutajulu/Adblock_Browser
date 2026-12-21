@@ -523,16 +523,20 @@ fun CustomWebView(
                             Log.w(TAG, "Safe Browsing is not supported on this device")
                         }
 
+                        val isInitialCws = com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(tab.url)
                         val wantsInitialDesktop = viewModel.displayMode.value != DisplayMode.MOBILE
-                        if (wantsInitialDesktop) {
+                        val needsInitialDesktopUa = wantsInitialDesktop || isInitialCws
+                        if (needsInitialDesktopUa) {
                             userAgentString = rememberedDesktopUserAgent
-                            textZoom = viewModel.desktopZoomScale.value.coerceIn(50, 200)
+                        }
+                        textZoom = if (wantsInitialDesktop) {
+                            viewModel.desktopZoomScale.value.coerceIn(50, 200)
                         } else {
-                            textZoom = 100
+                            100
                         }
                         applyDesktopUserAgentMetadata(
                             webSettings = this,
-                            wantsDesktop = wantsInitialDesktop,
+                            wantsDesktop = needsInitialDesktopUa,
                             desktopUserAgent = rememberedDesktopUserAgent
                         )
                     }
@@ -961,7 +965,8 @@ fun CustomWebView(
                             )
                             updateDesktopCompatDocStartScript(
                                 webView = this,
-                                wantsDesktop = viewModel.displayMode.value != DisplayMode.MOBILE,
+                                wantsDesktop = viewModel.displayMode.value != DisplayMode.MOBILE ||
+                                    com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(tab.url),
                                 desktopUserAgent = rememberedDesktopUserAgent
                             )
                         } catch (_: Exception) {}
@@ -981,7 +986,25 @@ fun CustomWebView(
                         @Volatile private var lastTrackerEnabled: Boolean? = null
                         @Volatile private var lastStreamingBoost: Boolean? = null
                         private val chromeWebStoreRetried = java.util.concurrent.atomic.AtomicBoolean(false)
+                        private val lastCwsDetailUrlRef = java.util.concurrent.atomic.AtomicReference<String>("")
                         private val stateLock = Any()
+
+                        override fun onReceivedHttpAuthRequest(
+                            view: WebView?,
+                            handler: android.webkit.HttpAuthHandler?,
+                            host: String?,
+                            realm: String?
+                        ) {
+                            val activeProxy = com.example.manager.ExtensionProxyManager.activeProxy.value
+                            if (activeProxy != null &&
+                                activeProxy.username.isNotBlank() &&
+                                handler != null
+                            ) {
+                                handler.proceed(activeProxy.username, activeProxy.password)
+                                return
+                            }
+                            super.onReceivedHttpAuthRequest(view, handler, host, realm)
+                        }
 
                         private fun syncAlexShieldV5State(syncZapperRules: Boolean = false) {
                             val nextMode = when (viewModel.adBlockMode.value) {
@@ -1367,6 +1390,18 @@ fun CustomWebView(
                                     stage = com.example.manager.ExtensionRunAt.DOCUMENT_END,
                                     isPrivate = tab.isPrivate
                                 )
+                                if (com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(url)) {
+                                    if (com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(url) != null) {
+                                        lastCwsDetailUrlRef.set(url)
+                                    }
+                                    val installedStoreIdsJson = org.json.JSONArray(
+                                        viewModel.extensions.value.mapNotNull { it.chromeStoreId.takeIf { id -> id.isNotBlank() } }
+                                    ).toString()
+                                    view.evaluateJavascript(
+                                        "window.__alexInstalledCwsIds=$installedStoreIdsJson;if(window.__alexPatchCwsPage){window.__alexPatchCwsPage();}",
+                                        null
+                                    )
+                                }
                             }
 
                             if (adBlockMode != com.example.manager.AdBlockMode.OFF && !isAdBlockDisabledForSite && !tab.isPrivate && view != null) {
@@ -1595,6 +1630,62 @@ fun CustomWebView(
                                 return true
                             }
 
+                            val activePageUrlForCws = view?.url ?: currentPageUrlRef.get()
+                            if (com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(activePageUrlForCws) != null) {
+                                lastCwsDetailUrlRef.set(activePageUrlForCws)
+                            }
+                            if (com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(url) != null) {
+                                lastCwsDetailUrlRef.set(url)
+                            }
+
+                            // Intercept "Open Chrome" / "Install Chrome" redirects triggered from Chrome Web Store
+                            // and install the detected extension directly into this browser instead.
+                            if (com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(activePageUrlForCws) &&
+                                com.example.manager.ChromeWebStoreSupport.isChromeInstallPromptUrl(url)
+                            ) {
+                                val storeExtId = com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(activePageUrlForCws)
+                                    ?: com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(lastCwsDetailUrlRef.get())
+                                if (storeExtId != null) {
+                                    val alreadyInstalled = viewModel.extensions.value.any { it.chromeStoreId == storeExtId }
+                                    if (alreadyInstalled) {
+                                        viewModel.setExtensionsHubVisible(true)
+                                    } else {
+                                        android.widget.Toast.makeText(
+                                            appContext,
+                                            appContext.getString(R.string.ext_cws_banner_install) + "...",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                        val wvRef = java.lang.ref.WeakReference(view)
+                                        viewModel.installChromeWebStoreExtension(storeExtId, enableAfterInstall = true) { res ->
+                                            res.onSuccess { installed ->
+                                                android.widget.Toast.makeText(
+                                                    appContext,
+                                                    appContext.getString(R.string.ext_cws_installed_toast, installed.name),
+                                                    android.widget.Toast.LENGTH_LONG
+                                                ).show()
+                                                wvRef.get()?.evaluateJavascript(
+                                                    "if(window.__alexMarkCwsInstalled){window.__alexMarkCwsInstalled('$storeExtId', true);}",
+                                                    null
+                                                )
+                                            }.onFailure { err ->
+                                                android.widget.Toast.makeText(
+                                                    appContext,
+                                                    appContext.getString(R.string.ext_cws_install_failed_toast, err.message ?: ""),
+                                                    android.widget.Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        appContext,
+                                        appContext.getString(R.string.ext_cws_open_detail_hint),
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                return true
+                            }
+
                             if (com.example.manager.SecurityGuardEngine.isAllowedExternalScheme(url)) {
                                 if (!hasGesture && (viewModel.blockSuspiciousRedirects.value || viewModel.blockHiddenPopups.value)) {
                                     Log.w(TAG, "Blocked unprompted external intent without user gesture: $url")
@@ -1638,17 +1729,39 @@ fun CustomWebView(
                                 val targetHost = com.example.manager.SecurityGuardEngine.extractHost(url)
                                 val isTrustedHost = com.example.manager.SecurityGuardEngine.isHostUserTrusted(appContext, targetHost)
 
-                                // Recover from cached /unsupported redirect on Chrome Web Store when Desktop Mode is active.
-                                if (viewModel.displayMode.value != DisplayMode.MOBILE &&
-                                    targetHost == "chromewebstore.google.com" &&
+                                // Ensure Chrome Web Store ALWAYS loads with Desktop Chrome UA + Client Hints (even in Mobile mode)
+                                // and recover from /unsupported redirects back to the extension detail page when available.
+                                if (com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(url)) {
+                                    view?.let { wv ->
+                                        val currentlyDesktop = wv.settings.userAgentString?.let {
+                                            it.contains("Windows NT") || it.contains("X11; Linux x86_64")
+                                        } == true
+                                        if (!currentlyDesktop) {
+                                            wv.settings.userAgentString = rememberedDesktopUserAgent
+                                            applyDesktopUserAgentMetadata(wv.settings, true, rememberedDesktopUserAgent)
+                                            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                                                updateDesktopCompatDocStartScript(wv, true, rememberedDesktopUserAgent)
+                                            }
+                                            wv.loadUrl(url, buildNavigationHeaders(viewModel.dataSaverEnabled.value))
+                                            return true
+                                        }
+                                    }
+                                }
+                                if (targetHost == "chromewebstore.google.com" &&
                                     url.contains("/unsupported", ignoreCase = true) &&
                                     chromeWebStoreRetried.compareAndSet(false, true)
                                 ) {
                                     view?.let { wv ->
                                         wv.settings.userAgentString = rememberedDesktopUserAgent
                                         applyDesktopUserAgentMetadata(wv.settings, true, rememberedDesktopUserAgent)
+                                        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                                            updateDesktopCompatDocStartScript(wv, true, rememberedDesktopUserAgent)
+                                        }
+                                        val recoveryUrl = lastCwsDetailUrlRef.get()
+                                            .takeIf { it.isNotBlank() && !it.contains("/unsupported", ignoreCase = true) }
+                                            ?: com.example.manager.ChromeWebStoreSupport.CHROME_WEB_STORE_HOME_URL
                                         wv.loadUrl(
-                                            com.example.manager.ChromeWebStoreSupport.CHROME_WEB_STORE_HOME_URL,
+                                            recoveryUrl,
                                             buildNavigationHeaders(viewModel.dataSaverEnabled.value)
                                         )
                                     }
@@ -1787,6 +1900,37 @@ fun CustomWebView(
                                     if (!url.isNullOrBlank() && url != "about:blank" && handled.compareAndSet(false, true)) {
                                         timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                                         val trimmedUrl = url.trim()
+                                        val parentPageUrl = viewModel.tabs.value.find { it.id == tab.id }?.url ?: currentPageUrlRef.get()
+                                        if (com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(parentPageUrl) &&
+                                            com.example.manager.ChromeWebStoreSupport.isChromeInstallPromptUrl(trimmedUrl)
+                                        ) {
+                                            val popupStoreId = com.example.manager.ChromeWebStoreSupport.extractChromeExtensionId(parentPageUrl)
+                                            if (popupStoreId != null) {
+                                                val alreadyInstalled = viewModel.extensions.value.any { it.chromeStoreId == popupStoreId }
+                                                if (alreadyInstalled) {
+                                                    viewModel.setExtensionsHubVisible(true)
+                                                } else {
+                                                    viewModel.installChromeWebStoreExtension(popupStoreId, enableAfterInstall = true) { res ->
+                                                        res.onSuccess { installed ->
+                                                            android.widget.Toast.makeText(
+                                                                appContext,
+                                                                appContext.getString(R.string.ext_cws_installed_toast, installed.name),
+                                                                android.widget.Toast.LENGTH_LONG
+                                                            ).show()
+                                                        }.onFailure { err ->
+                                                            android.widget.Toast.makeText(
+                                                                appContext,
+                                                                appContext.getString(R.string.ext_cws_install_failed_toast, err.message ?: ""),
+                                                                android.widget.Toast.LENGTH_LONG
+                                                            ).show()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            val viewToDestroy = targetView ?: newWebView
+                                            mainHandler.post { viewToDestroy.safeDestroy() }
+                                            return true
+                                        }
                                         if (com.example.manager.SecurityGuardEngine.isDangerousInternalScheme(trimmedUrl)) {
                                             Log.w(TAG, "Blocked dangerous popup internal scheme: $trimmedUrl")
                                         } else if (com.example.manager.SecurityGuardEngine.isAllowedExternalScheme(trimmedUrl)) {
@@ -2405,6 +2549,9 @@ fun CustomWebView(
 
         val desktopUserAgent = rememberedDesktopUserAgent
         val wantsDesktop = displayMode != DisplayMode.MOBILE
+        val isCwsActive = com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(tab.url) ||
+            com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(webView.url)
+        val wantsDesktopUa = wantsDesktop || isCwsActive
         val isCurrentlyDesktop = webView.settings.userAgentString?.let {
             it.contains("Windows NT") || it.contains("X11; Linux x86_64")
         } == true
@@ -2416,18 +2563,18 @@ fun CustomWebView(
 
         applyDesktopUserAgentMetadata(
             webSettings = webView.settings,
-            wantsDesktop = wantsDesktop,
+            wantsDesktop = wantsDesktopUa,
             desktopUserAgent = desktopUserAgent
         )
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
             updateDesktopCompatDocStartScript(
                 webView = webView,
-                wantsDesktop = wantsDesktop,
+                wantsDesktop = wantsDesktopUa,
                 desktopUserAgent = desktopUserAgent
             )
         }
 
-        if (wantsDesktop && !isCurrentlyDesktop) {
+        if (wantsDesktopUa && !isCurrentlyDesktop) {
             webView.settings.userAgentString = desktopUserAgent
             webView.settings.useWideViewPort = true
             webView.settings.loadWithOverviewMode = true
@@ -2445,7 +2592,7 @@ fun CustomWebView(
                     webView.reload()
                 }
             }
-        } else if (!wantsDesktop && isCurrentlyDesktop) {
+        } else if (!wantsDesktopUa && isCurrentlyDesktop) {
             webView.settings.userAgentString = null
             webView.settings.useWideViewPort = true
             webView.settings.loadWithOverviewMode = true
@@ -2507,6 +2654,13 @@ fun CustomWebView(
                     if (viewModel.isUrlBlacklisted(safeLoadUrl)) {
                         viewModel.reportManualBlacklistBlocked(safeLoadUrl)
                     } else {
+                        if (com.example.manager.ChromeWebStoreSupport.isChromeWebStoreUrl(safeLoadUrl)) {
+                            webView.settings.userAgentString = rememberedDesktopUserAgent
+                            applyDesktopUserAgentMetadata(webView.settings, true, rememberedDesktopUserAgent)
+                            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                                updateDesktopCompatDocStartScript(webView, true, rememberedDesktopUserAgent)
+                            }
+                        }
                         val headers = buildNavigationHeaders(viewModel.dataSaverEnabled.value)
                         webView.loadUrl(safeLoadUrl, headers)
                     }
@@ -2887,7 +3041,21 @@ internal fun buildDesktopCompatDocStartScript(desktopUserAgent: String): String 
             try {
                 if (!window.chrome) {
                     Object.defineProperty(window, 'chrome', {
-                        value: { app: { isInstalled: false }, runtime: {} },
+                        value: {
+                            app: { isInstalled: false, InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' } },
+                            runtime: { id: undefined, connect: function(){}, sendMessage: function(){} },
+                            csi: function() { return {}; },
+                            loadTimes: function() { return {}; },
+                            webstorePrivate: {
+                                getStoreLogin: function(cb) { if (typeof cb === 'function') cb(''); },
+                                getBrowserLogin: function(cb) { if (typeof cb === 'function') cb({ login: '' }); },
+                                getExtensionStatus: function(id, _m, cb) {
+                                    var list = Array.isArray(window.__alexInstalledCwsIds) ? window.__alexInstalledCwsIds : [];
+                                    var st = list.indexOf(String(id || '').toLowerCase()) !== -1 ? 'enabled' : 'installable';
+                                    if (typeof cb === 'function') cb(st);
+                                }
+                            }
+                        },
                         writable: true,
                         configurable: true
                     });
@@ -2899,43 +3067,146 @@ internal fun buildDesktopCompatDocStartScript(desktopUserAgent: String): String 
                     return m ? m[1].toLowerCase() : '';
                 } catch (e) { return ''; }
             };
+            var isChromePromptHref = function(href) {
+                if (!href) return false;
+                var h = String(href).toLowerCase();
+                return h.indexOf('google.com/chrome') !== -1 ||
+                    h.indexOf('com.android.chrome') !== -1 ||
+                    h.indexOf('market://') === 0 ||
+                    h.indexOf('intent://') === 0;
+            };
+            var isChromePromptText = function(txt) {
+                return txt.indexOf('switch to chrome') !== -1 ||
+                    txt.indexOf('beralih ke chrome') !== -1 ||
+                    txt.indexOf('get chrome') !== -1 ||
+                    txt.indexOf('dapatkan chrome') !== -1 ||
+                    txt.indexOf('install chrome') !== -1 ||
+                    txt.indexOf('instal chrome') !== -1 ||
+                    txt.indexOf('download chrome') !== -1 ||
+                    txt.indexOf('unduh chrome') !== -1 ||
+                    txt.indexOf('open chrome') !== -1 ||
+                    txt.indexOf('buka chrome') !== -1 ||
+                    txt.indexOf('use in chrome') !== -1 ||
+                    txt.indexOf('gunakan di chrome') !== -1;
+            };
+            var isAddText = function(txt) {
+                return txt.indexOf('add to chrome') !== -1 ||
+                    txt.indexOf('tambahkan ke chrome') !== -1 ||
+                    txt.indexOf('add extension') !== -1 ||
+                    txt.indexOf('tambahkan ekstensi') !== -1 ||
+                    txt.indexOf('tambahkan ke browser') !== -1 ||
+                    txt === 'install' ||
+                    txt === 'pasang';
+            };
+            var setButtonLabel = function(btn, newLabel) {
+                var spans = btn.querySelectorAll('span');
+                var updated = false;
+                for (var i = 0; i < spans.length; i++) {
+                    var s = spans[i];
+                    if (s.children.length === 0 && (s.textContent || '').trim().length > 1) {
+                        s.textContent = newLabel;
+                        updated = true;
+                        break;
+                    }
+                }
+                if (!updated) {
+                    var labelNode = btn.querySelector('span') || btn;
+                    labelNode.textContent = newLabel;
+                }
+            };
             var lastClickedCwsBtn = null;
             window.__alexMarkCwsInstalled = function(id, success) {
                 try {
+                    if (success && id) {
+                        if (!Array.isArray(window.__alexInstalledCwsIds)) window.__alexInstalledCwsIds = [];
+                        if (window.__alexInstalledCwsIds.indexOf(id) === -1) window.__alexInstalledCwsIds.push(id);
+                    }
                     if (lastClickedCwsBtn && lastClickedCwsBtn.isConnected) {
-                        var labelNode = lastClickedCwsBtn.querySelector('span') || lastClickedCwsBtn;
                         if (success) {
-                            labelNode.textContent = 'Terpasang di Browser';
+                            setButtonLabel(lastClickedCwsBtn, 'Terpasang di Browser');
                             lastClickedCwsBtn.setAttribute('data-alex-installed', '1');
                         } else if (lastClickedCwsBtn.getAttribute('data-alex-orig-label')) {
-                            labelNode.textContent = lastClickedCwsBtn.getAttribute('data-alex-orig-label');
+                            setButtonLabel(lastClickedCwsBtn, lastClickedCwsBtn.getAttribute('data-alex-orig-label'));
                         }
                         lastClickedCwsBtn.removeAttribute('data-alex-installing');
                     }
                 } catch (e) {}
             };
+            window.__alexPatchCwsPage = function() {
+                try {
+                    var extId = extractStoreId();
+                    var installedList = Array.isArray(window.__alexInstalledCwsIds) ? window.__alexInstalledCwsIds : [];
+                    var isInstalled = extId && installedList.indexOf(extId) !== -1;
+                    var controls = document.querySelectorAll('button, [role="button"], a');
+                    for (var i = 0; i < controls.length; i++) {
+                        var el = controls[i];
+                        var txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+                        if (!txt || txt.length > 64) continue;
+                        var href = el.getAttribute ? (el.getAttribute('href') || '') : '';
+                        var isInstallCandidate = extId && (isAddText(txt) || isChromePromptText(txt) || isChromePromptHref(href));
+                        if (isInstallCandidate && txt.indexOf('remove') === -1 && txt.indexOf('hapus') === -1) {
+                            if (el.hasAttribute && el.hasAttribute('disabled')) el.removeAttribute('disabled');
+                            if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') el.setAttribute('aria-disabled', 'false');
+                            el.setAttribute('data-alex-cws-install', extId);
+                            if (el.getAttribute('data-alex-installing') !== '1') {
+                                if (isInstalled) {
+                                    setButtonLabel(el, 'Terpasang di Browser');
+                                    el.setAttribute('data-alex-installed', '1');
+                                } else if (isChromePromptText(txt) || isChromePromptHref(href)) {
+                                    setButtonLabel(el, 'Tambahkan ke Browser');
+                                }
+                            }
+                        } else if (!extId && isChromePromptHref(href) && (isChromePromptText(txt) || txt.indexOf('chrome') !== -1)) {
+                            var banner = el.closest ? el.closest('[role="banner"], [role="alert"], section, aside') : null;
+                            if (banner && (banner.innerText || '').length < 240) {
+                                banner.style.display = 'none';
+                            }
+                        }
+                    }
+                } catch (e) {}
+            };
+            var patchTimer = null;
+            var schedulePatch = function() {
+                if (patchTimer) return;
+                patchTimer = setTimeout(function() {
+                    patchTimer = null;
+                    window.__alexPatchCwsPage();
+                }, 180);
+            };
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', schedulePatch);
+            } else {
+                schedulePatch();
+            }
+            try {
+                var mo = new MutationObserver(schedulePatch);
+                mo.observe(document.documentElement || document, { childList: true, subtree: true });
+            } catch (e) {}
+            try {
+                var origPush = history.pushState;
+                history.pushState = function() { var r = origPush.apply(this, arguments); schedulePatch(); return r; };
+                var origReplace = history.replaceState;
+                history.replaceState = function() { var r = origReplace.apply(this, arguments); schedulePatch(); return r; };
+                window.addEventListener('popstate', schedulePatch);
+            } catch (e) {}
             document.addEventListener('click', function(ev) {
                 try {
                     var extId = extractStoreId();
                     if (!extId) return;
                     var target = ev.target;
-                    var btn = target && target.closest ? target.closest('button, [role="button"]') : null;
+                    var btn = target && target.closest ? target.closest('button, [role="button"], a') : null;
                     if (!btn) return;
                     var txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
-                    if (!txt || txt.length > 48) return;
-                    var isAddAction = (
-                        txt.indexOf('add to chrome') !== -1 ||
-                        txt.indexOf('tambahkan ke chrome') !== -1 ||
-                        txt.indexOf('add extension') !== -1 ||
-                        txt.indexOf('tambahkan ekstensi') !== -1 ||
-                        txt === 'install' ||
-                        txt === 'pasang'
-                    );
+                    if (!txt || txt.length > 64) return;
+                    var href = btn.getAttribute ? (btn.getAttribute('href') || '') : '';
+                    var isAddAction = isAddText(txt) ||
+                        isChromePromptText(txt) ||
+                        isChromePromptHref(href) ||
+                        btn.getAttribute('data-alex-cws-install') === extId ||
+                        btn.getAttribute('data-alex-installed') === '1';
                     var isExcluded = (
                         txt.indexOf('remove') !== -1 ||
-                        txt.indexOf('hapus') !== -1 ||
-                        txt.indexOf('get chrome') !== -1 ||
-                        txt.indexOf('dapatkan chrome') !== -1
+                        txt.indexOf('hapus') !== -1
                     );
                     if (isAddAction && !isExcluded &&
                         window.AlexBrowserNative &&
@@ -2945,11 +3216,10 @@ internal fun buildDesktopCompatDocStartScript(desktopUserAgent: String): String 
                         ev.stopImmediatePropagation();
                         if (btn.getAttribute('data-alex-installing') === '1') return;
                         btn.setAttribute('data-alex-installing', '1');
-                        var labelNode = btn.querySelector('span') || btn;
                         if (!btn.getAttribute('data-alex-orig-label')) {
-                            btn.setAttribute('data-alex-orig-label', labelNode.textContent || '');
+                            btn.setAttribute('data-alex-orig-label', (btn.innerText || btn.textContent || '').trim());
                         }
-                        labelNode.textContent = 'Memasang...';
+                        setButtonLabel(btn, 'Memasang...');
                         lastClickedCwsBtn = btn;
                         window.AlexBrowserNative.installChromeStoreExtension(extId);
                     }

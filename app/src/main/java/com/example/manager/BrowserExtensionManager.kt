@@ -51,8 +51,27 @@ data class BrowserExtension(
     val manifestVersion: Int = 0,
     val excludeMatches: List<String> = emptyList(),
     val permissions: List<String> = emptyList(),
-    val popupHtml: String = ""
-)
+    val popupHtml: String = "",
+    val iconDataUri: String = "",
+    val defaultTitle: String = "",
+    val newTabHtml: String = "",
+    val themeNtpBgColor: String = "",
+    val themeNtpTextColor: String = "",
+    val themeToolbarColor: String = "",
+    val themeAccentColor: String = "",
+    val themeBgImageDataUri: String = "",
+    val backgroundJs: String = "",
+    val hasProxyPermission: Boolean = false
+) {
+    val hasTheme: Boolean
+        get() = themeNtpBgColor.isNotBlank() || themeBgImageDataUri.isNotBlank() || themeToolbarColor.isNotBlank()
+
+    val hasNewTabOverride: Boolean
+        get() = newTabHtml.isNotBlank()
+
+    val hasPopupUi: Boolean
+        get() = popupHtml.isNotBlank() || hasProxyPermission
+}
 
 object BrowserExtensionManager {
     private const val TAG = "BrowserExtensionMgr"
@@ -621,6 +640,16 @@ object BrowserExtensionManager {
                 if (ext.excludeMatches.isNotEmpty()) put("excludeMatches", JSONArray(ext.excludeMatches))
                 if (ext.permissions.isNotEmpty()) put("permissions", JSONArray(ext.permissions))
                 if (ext.popupHtml.isNotBlank()) put("popupHtml", ext.popupHtml)
+                if (ext.iconDataUri.isNotBlank()) put("iconDataUri", ext.iconDataUri)
+                if (ext.defaultTitle.isNotBlank()) put("defaultTitle", ext.defaultTitle)
+                if (ext.newTabHtml.isNotBlank()) put("newTabHtml", ext.newTabHtml)
+                if (ext.themeNtpBgColor.isNotBlank()) put("themeNtpBgColor", ext.themeNtpBgColor)
+                if (ext.themeNtpTextColor.isNotBlank()) put("themeNtpTextColor", ext.themeNtpTextColor)
+                if (ext.themeToolbarColor.isNotBlank()) put("themeToolbarColor", ext.themeToolbarColor)
+                if (ext.themeAccentColor.isNotBlank()) put("themeAccentColor", ext.themeAccentColor)
+                if (ext.themeBgImageDataUri.isNotBlank()) put("themeBgImageDataUri", ext.themeBgImageDataUri)
+                if (ext.backgroundJs.isNotBlank()) put("backgroundJs", ext.backgroundJs)
+                if (ext.hasProxyPermission) put("hasProxyPermission", true)
             }
             arr.put(obj)
         }
@@ -636,11 +665,11 @@ object BrowserExtensionManager {
                 val root = JSONObject(trimmed)
                 when {
                     root.has("extensions") -> root.getJSONArray("extensions")
-                    root.has("manifest_version") || root.has("content_scripts") -> {
+                    root.has("manifest_version") || root.has("content_scripts") || root.has("theme") || root.has("chrome_url_overrides") -> {
                         // Single Chrome WebExtension manifest.json!
                         return listOfNotNull(parseWebExtensionManifestJson(trimmed))
                     }
-                    root.has("name") && (root.has("jsCode") || root.has("cssCode") || root.has("code")) -> {
+                    root.has("name") && (root.has("jsCode") || root.has("cssCode") || root.has("code") || root.has("popupHtml") || root.has("newTabHtml") || root.has("themeNtpBgColor")) -> {
                         JSONArray().put(root)
                     }
                     else -> JSONArray()
@@ -652,7 +681,21 @@ object BrowserExtensionManager {
                 val name = obj.optString("name", "").trim()
                 val jsCode = obj.optString("jsCode", obj.optString("code", "")).trim()
                 val cssCode = obj.optString("cssCode", "").trim()
-                if (name.isEmpty() || (jsCode.isEmpty() && cssCode.isEmpty())) continue
+                val popupHtml = obj.optString("popupHtml", "")
+                val newTabHtml = obj.optString("newTabHtml", "")
+                val themeNtpBgColor = obj.optString("themeNtpBgColor", "")
+                val themeNtpTextColor = obj.optString("themeNtpTextColor", "")
+                val themeToolbarColor = obj.optString("themeToolbarColor", "")
+                val themeAccentColor = obj.optString("themeAccentColor", "")
+                val themeBgImageDataUri = obj.optString("themeBgImageDataUri", "")
+                val backgroundJs = obj.optString("backgroundJs", "")
+                val hasProxyPermission = obj.optBoolean("hasProxyPermission", false)
+                val hasAnyCapability = jsCode.isNotEmpty() || cssCode.isNotEmpty() ||
+                    popupHtml.isNotEmpty() || newTabHtml.isNotEmpty() ||
+                    themeNtpBgColor.isNotEmpty() || themeToolbarColor.isNotEmpty() ||
+                    themeBgImageDataUri.isNotEmpty() || backgroundJs.isNotEmpty() ||
+                    hasProxyPermission
+                if (name.isEmpty() || !hasAnyCapability) continue
 
                 val matchesArr = obj.optJSONArray("matches")
                 val matchesList = mutableListOf<String>()
@@ -726,7 +769,17 @@ object BrowserExtensionManager {
                         manifestVersion = obj.optInt("manifestVersion", 0),
                         excludeMatches = excludeList,
                         permissions = permList,
-                        popupHtml = obj.optString("popupHtml", "")
+                        popupHtml = popupHtml,
+                        iconDataUri = obj.optString("iconDataUri", ""),
+                        defaultTitle = obj.optString("defaultTitle", ""),
+                        newTabHtml = newTabHtml,
+                        themeNtpBgColor = themeNtpBgColor,
+                        themeNtpTextColor = themeNtpTextColor,
+                        themeToolbarColor = themeToolbarColor,
+                        themeAccentColor = themeAccentColor,
+                        themeBgImageDataUri = themeBgImageDataUri,
+                        backgroundJs = backgroundJs,
+                        hasProxyPermission = hasProxyPermission
                     )
                 )
             }
@@ -1004,7 +1057,8 @@ object BrowserExtensionManager {
     fun parseWebExtensionManifestJson(
         manifestJsonStr: String,
         bundledFiles: Map<String, String> = emptyMap(),
-        chromeStoreId: String = ""
+        chromeStoreId: String = "",
+        binaryAssets: Map<String, ByteArray> = emptyMap()
     ): BrowserExtension? {
         return try {
             val manifest = JSONObject(manifestJsonStr)
@@ -1030,21 +1084,128 @@ object BrowserExtensionManager {
                     if (p.isNotBlank() && p !in permissions) permissions.add(p)
                 }
             }
+            manifest.optJSONArray("optional_permissions")?.let { opArr ->
+                for (i in 0 until opArr.length()) {
+                    val p = opArr.optString(i, "").trim()
+                    if (p.isNotBlank() && p !in permissions) permissions.add(p)
+                }
+            }
             manifest.optJSONArray("host_permissions")?.let { hpArr ->
                 for (i in 0 until hpArr.length()) {
                     val hp = hpArr.optString(i, "").trim()
                     if (hp.isNotBlank() && hp !in permissions) permissions.add(hp)
                 }
             }
+            val hasProxyPermission = permissions.any { it.equals("proxy", ignoreCase = true) }
+
+            val rawActionTitle = manifest.optJSONObject("action")?.optString("default_title", "").orEmpty().trim()
+                .ifEmpty { manifest.optJSONObject("browser_action")?.optString("default_title", "").orEmpty().trim() }
+                .ifEmpty { manifest.optJSONObject("page_action")?.optString("default_title", "").orEmpty().trim() }
+            val defaultTitle = ChromeWebStoreSupport.resolveManifestMessage(rawActionTitle, localeMessages)
+
+            val iconPath = ChromeWebStoreSupport.extractBestIconPath(manifest)
+            val iconDataUri = if (iconPath.isNotEmpty() && binaryAssets.isNotEmpty()) {
+                val cleanIconPath = sanitizeZipEntryName(iconPath)
+                val iconBytes = cleanIconPath?.let { ChromeWebStoreSupport.findBinaryInBundle(binaryAssets, it) }
+                if (cleanIconPath != null && iconBytes != null) {
+                    ChromeWebStoreSupport.encodeImageAssetToDataUri(
+                        path = cleanIconPath,
+                        bytes = iconBytes,
+                        maxDataUriBytes = ChromeWebStoreSupport.MAX_ICON_DATA_URI_BYTES,
+                        maxDimensionPx = 128
+                    )
+                } else ""
+            } else ""
 
             val popupPath = manifest.optJSONObject("action")?.optString("default_popup", "").orEmpty().trim()
                 .ifEmpty { manifest.optJSONObject("browser_action")?.optString("default_popup", "").orEmpty().trim() }
                 .ifEmpty { manifest.optJSONObject("page_action")?.optString("default_popup", "").orEmpty().trim() }
             val popupHtml = if (popupPath.isNotEmpty() && bundledFiles.isNotEmpty()) {
-                ChromeWebStoreSupport.buildSelfContainedPopupHtml(popupPath, bundledFiles)
+                ChromeWebStoreSupport.buildSelfContainedPopupHtml(
+                    popupPath = popupPath,
+                    bundledFiles = bundledFiles,
+                    binaryAssets = binaryAssets,
+                    maxHtmlBytes = ChromeWebStoreSupport.MAX_POPUP_HTML_BYTES
+                )
             } else {
                 ""
             }
+
+            // Extract chrome_url_overrides.newtab (homepage / new-tab replacement extensions)
+            val newTabPath = manifest.optJSONObject("chrome_url_overrides")?.optString("newtab", "").orEmpty().trim()
+            val newTabHtml = if (newTabPath.isNotEmpty() && bundledFiles.isNotEmpty()) {
+                ChromeWebStoreSupport.buildSelfContainedPopupHtml(
+                    popupPath = newTabPath,
+                    bundledFiles = bundledFiles,
+                    binaryAssets = binaryAssets,
+                    maxHtmlBytes = ChromeWebStoreSupport.MAX_NEWTAB_HTML_BYTES
+                )
+            } else {
+                ""
+            }
+
+            // Extract Chrome Theme colors and NTP background image
+            var themeNtpBgColor = ""
+            var themeNtpTextColor = ""
+            var themeToolbarColor = ""
+            var themeAccentColor = ""
+            var themeBgImageDataUri = ""
+            val themeObj = manifest.optJSONObject("theme")
+            if (themeObj != null) {
+                val colorsObj = themeObj.optJSONObject("colors")
+                if (colorsObj != null) {
+                    themeNtpBgColor = ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("ntp_background"))
+                        .ifEmpty { ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("frame")) }
+                    themeNtpTextColor = ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("ntp_text"))
+                        .ifEmpty { ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("tab_text")) }
+                    themeToolbarColor = ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("toolbar"))
+                        .ifEmpty { ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("frame")) }
+                    themeAccentColor = ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("ntp_link"))
+                        .ifEmpty { ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("bookmark_text")) }
+                        .ifEmpty { ChromeWebStoreSupport.parseChromeRgbColorToHex(colorsObj.optJSONArray("tab_background_text")) }
+                }
+                val imagesObj = themeObj.optJSONObject("images")
+                val bgImgPath = imagesObj?.optString("theme_ntp_background", "").orEmpty().trim()
+                    .ifEmpty { imagesObj?.optString("theme_frame", "").orEmpty().trim() }
+                if (bgImgPath.isNotEmpty() && binaryAssets.isNotEmpty()) {
+                    val cleanBgPath = sanitizeZipEntryName(bgImgPath)
+                    val bgBytes = cleanBgPath?.let { ChromeWebStoreSupport.findBinaryInBundle(binaryAssets, it) }
+                    if (cleanBgPath != null && bgBytes != null) {
+                        themeBgImageDataUri = ChromeWebStoreSupport.encodeImageAssetToDataUri(
+                            path = cleanBgPath,
+                            bytes = bgBytes,
+                            maxDataUriBytes = ChromeWebStoreSupport.MAX_THEME_BG_DATA_URI_BYTES,
+                            maxDimensionPx = 1080
+                        )
+                    }
+                }
+            }
+
+            // Extract background service_worker or scripts (bounded) for popup / proxy runtime
+            val bgBuilder = StringBuilder()
+            val bgObj = manifest.optJSONObject("background")
+            if (bgObj != null && bundledFiles.isNotEmpty()) {
+                val swPath = bgObj.optString("service_worker", "").trim()
+                if (swPath.isNotEmpty()) {
+                    val cleanSw = sanitizeZipEntryName(swPath)
+                    val swCode = cleanSw?.let { findBundledFile(bundledFiles, it) }
+                    if (!swCode.isNullOrBlank() && swCode.toByteArray(Charsets.UTF_8).size <= ChromeWebStoreSupport.MAX_BACKGROUND_JS_BYTES) {
+                        bgBuilder.append(swCode)
+                    }
+                } else {
+                    val bgScripts = bgObj.optJSONArray("scripts")
+                    if (bgScripts != null) {
+                        for (i in 0 until bgScripts.length()) {
+                            val fileKey = sanitizeZipEntryName(bgScripts.optString(i, "")) ?: continue
+                            val content = findBundledFile(bundledFiles, fileKey)
+                            if (!content.isNullOrBlank() && (bgBuilder.length + content.length) <= ChromeWebStoreSupport.MAX_BACKGROUND_JS_BYTES) {
+                                bgBuilder.append("\n").append(content)
+                            }
+                        }
+                    }
+                }
+            }
+            val backgroundJs = bgBuilder.toString().trim()
 
             val jsBuilder = StringBuilder()
             val cssBuilder = StringBuilder()
@@ -1098,8 +1259,13 @@ object BrowserExtensionManager {
                 }
             }
 
-            // If no content_scripts matched, gather non-background .js / .css files in the package
-            if (jsBuilder.isEmpty() && cssBuilder.isEmpty() && popupHtml.isEmpty() && bundledFiles.isNotEmpty()) {
+            val hasTheme = themeNtpBgColor.isNotBlank() || themeToolbarColor.isNotBlank() || themeBgImageDataUri.isNotBlank()
+
+            // If no content_scripts, theme, newtab, popup, or proxy matched, gather loose .js / .css files
+            if (jsBuilder.isEmpty() && cssBuilder.isEmpty() && popupHtml.isEmpty() &&
+                newTabHtml.isEmpty() && !hasTheme && !hasProxyPermission && backgroundJs.isEmpty() &&
+                bundledFiles.isNotEmpty()
+            ) {
                 bundledFiles.forEach { (path, content) ->
                     when {
                         path.endsWith(".js", ignoreCase = true) -> jsBuilder.append("\n").append(content)
@@ -1118,7 +1284,10 @@ object BrowserExtensionManager {
 
             val finalJs = jsBuilder.toString().trim()
             val finalCss = cssBuilder.toString().trim()
-            if (finalJs.isEmpty() && finalCss.isEmpty() && popupHtml.isEmpty()) return null
+            val hasAnyCapability = finalJs.isNotEmpty() || finalCss.isNotEmpty() ||
+                popupHtml.isNotEmpty() || newTabHtml.isNotEmpty() ||
+                hasTheme || backgroundJs.isNotEmpty() || hasProxyPermission
+            if (!hasAnyCapability) return null
 
             if (matches.isEmpty()) matches.add("*")
             val cleanStoreId = chromeStoreId.trim().lowercase(Locale.US)
@@ -1127,6 +1296,12 @@ object BrowserExtensionManager {
             } else {
                 "ext_crx_" + UUID.randomUUID().toString().take(8)
             }
+            val inferredIconName = when {
+                hasProxyPermission -> "VpnKey"
+                hasTheme -> "Palette"
+                newTabHtml.isNotEmpty() -> "Home"
+                else -> "Extension"
+            }
 
             BrowserExtension(
                 id = extId,
@@ -1134,11 +1309,11 @@ object BrowserExtensionManager {
                 version = version.take(16),
                 description = description.take(180),
                 author = author.take(40),
-                iconName = "Extension",
+                iconName = inferredIconName,
                 jsCode = finalJs,
                 cssCode = finalCss,
                 matches = matches,
-                runAt = if (finalJs.isEmpty() && finalCss.isEmpty() && popupHtml.isNotEmpty()) {
+                runAt = if (finalJs.isEmpty() && finalCss.isEmpty()) {
                     ExtensionRunAt.MANUAL_ONLY
                 } else {
                     runAt
@@ -1151,7 +1326,17 @@ object BrowserExtensionManager {
                 manifestVersion = manifestVersion,
                 excludeMatches = excludeMatches,
                 permissions = permissions.take(32),
-                popupHtml = popupHtml
+                popupHtml = popupHtml,
+                iconDataUri = iconDataUri,
+                defaultTitle = defaultTitle.take(64),
+                newTabHtml = newTabHtml,
+                themeNtpBgColor = themeNtpBgColor,
+                themeNtpTextColor = themeNtpTextColor,
+                themeToolbarColor = themeToolbarColor,
+                themeAccentColor = themeAccentColor,
+                themeBgImageDataUri = themeBgImageDataUri,
+                backgroundJs = backgroundJs,
+                hasProxyPermission = hasProxyPermission
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to parse WebExtension manifest.json: ${e.message}")
@@ -1159,9 +1344,11 @@ object BrowserExtensionManager {
         }
     }
 
-    private const val MAX_ZIP_ENTRIES = 256
-    private const val MAX_SINGLE_ENTRY_BYTES = 1_500_000
-    private const val MAX_TOTAL_ARCHIVE_BYTES = 10_000_000
+    private const val MAX_ZIP_ENTRIES = 1500
+    private const val MAX_SINGLE_ENTRY_BYTES = 2_000_000
+    private const val MAX_TOTAL_ARCHIVE_BYTES = 16_000_000
+    private const val MAX_TOTAL_BINARY_ASSETS_BYTES = 4_000_000
+    private const val MAX_SINGLE_BINARY_ASSET_BYTES = 2_000_000
     private const val MAX_RAW_EXTENSION_BYTES = 2_000_000
     private val USERSCRIPT_HEADER_REGEX = Regex("""//\s*==UserScript==([\s\S]*?)//\s*==/UserScript==""")
     private val USERSCRIPT_META_LINE_REGEX = Regex("""^//\s*@(\S+)\s+(.+)$""")
@@ -1242,9 +1429,12 @@ object BrowserExtensionManager {
     ): List<BrowserExtension> {
         val zipBytes = ChromeWebStoreSupport.extractZipBytesFromPackage(rawBytes) ?: return emptyList()
         val filesMap = mutableMapOf<String, String>()
+        val binaryAssets = mutableMapOf<String, ByteArray>()
+        var extraLocalesKept = 0
         ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
             var entryCount = 0
             var cumulativeBytes = 0
+            var cumulativeBinaryBytes = 0
             var entry = zis.nextEntry
             while (entry != null) {
                 if (++entryCount > MAX_ZIP_ENTRIES) {
@@ -1252,27 +1442,72 @@ object BrowserExtensionManager {
                 }
                 if (!entry.isDirectory) {
                     val entryName = sanitizeZipEntryName(entry.name)
-                    if (entryName != null && (
-                            entryName.endsWith(".json", true) ||
-                                entryName.endsWith(".js", true) ||
-                                entryName.endsWith(".css", true) ||
-                                entryName.endsWith(".html", true) ||
-                                entryName.endsWith(".htm", true)
-                            )
-                    ) {
-                        val baos = ByteArrayOutputStream()
-                        val buffer = ByteArray(4096)
-                        var count: Int
-                        var entryBytes = 0
-                        while (zis.read(buffer).also { count = it } != -1) {
-                            entryBytes += count
-                            cumulativeBytes += count
-                            if (entryBytes > MAX_SINGLE_ENTRY_BYTES || cumulativeBytes > MAX_TOTAL_ARCHIVE_BYTES) {
-                                throw SecurityException("Ukuran ekstraksi ekstensi melebihi batas memori aman")
+                    if (entryName != null) {
+                        val lower = entryName.lowercase(Locale.US)
+                        val isTextEntry = lower.endsWith(".json") ||
+                            lower.endsWith(".js") ||
+                            lower.endsWith(".mjs") ||
+                            lower.endsWith(".css") ||
+                            lower.endsWith(".html") ||
+                            lower.endsWith(".htm")
+                        val isImageEntry = lower.endsWith(".png") ||
+                            lower.endsWith(".jpg") ||
+                            lower.endsWith(".jpeg") ||
+                            lower.endsWith(".webp") ||
+                            lower.endsWith(".svg") ||
+                            lower.endsWith(".gif") ||
+                            lower.endsWith(".ico")
+
+                        val skipUnusedLocale = lower.contains("_locales/") &&
+                            !lower.contains("_locales/en/") &&
+                            !lower.contains("_locales/en_us/") &&
+                            !lower.contains("_locales/en_gb/") &&
+                            !lower.contains("_locales/id/") &&
+                            (extraLocalesKept >= 3)
+
+                        if (isTextEntry && !skipUnusedLocale) {
+                            if (lower.contains("_locales/") &&
+                                !lower.contains("_locales/en/") &&
+                                !lower.contains("_locales/en_us/") &&
+                                !lower.contains("_locales/en_gb/") &&
+                                !lower.contains("_locales/id/")
+                            ) {
+                                extraLocalesKept++
                             }
-                            baos.write(buffer, 0, count)
+                            val baos = ByteArrayOutputStream()
+                            val buffer = ByteArray(4096)
+                            var count: Int
+                            var entryBytes = 0
+                            while (zis.read(buffer).also { count = it } != -1) {
+                                entryBytes += count
+                                cumulativeBytes += count
+                                if (entryBytes > MAX_SINGLE_ENTRY_BYTES || cumulativeBytes > MAX_TOTAL_ARCHIVE_BYTES) {
+                                    throw SecurityException("Ukuran ekstraksi ekstensi melebihi batas memori aman")
+                                }
+                                baos.write(buffer, 0, count)
+                            }
+                            filesMap[entryName] = baos.toString("UTF-8")
+                        } else if (isImageEntry && cumulativeBinaryBytes < MAX_TOTAL_BINARY_ASSETS_BYTES) {
+                            val baos = ByteArrayOutputStream()
+                            val buffer = ByteArray(4096)
+                            var count: Int
+                            var entryBytes = 0
+                            var exceeded = false
+                            while (zis.read(buffer).also { count = it } != -1) {
+                                entryBytes += count
+                                if (entryBytes > MAX_SINGLE_BINARY_ASSET_BYTES ||
+                                    (cumulativeBinaryBytes + entryBytes) > MAX_TOTAL_BINARY_ASSETS_BYTES
+                                ) {
+                                    exceeded = true
+                                    break
+                                }
+                                baos.write(buffer, 0, count)
+                            }
+                            if (!exceeded) {
+                                cumulativeBinaryBytes += entryBytes
+                                binaryAssets[entryName] = baos.toByteArray()
+                            }
                         }
-                        filesMap[entryName] = baos.toString("UTF-8")
                     }
                 }
                 zis.closeEntry()
@@ -1285,7 +1520,8 @@ object BrowserExtensionManager {
             val ext = parseWebExtensionManifestJson(
                 manifestJsonStr = manifestContent,
                 bundledFiles = filesMap,
-                chromeStoreId = chromeStoreId
+                chromeStoreId = chromeStoreId,
+                binaryAssets = binaryAssets
             )
             if (ext != null) {
                 return listOf(
@@ -1759,7 +1995,15 @@ object BrowserExtensionManager {
                 val sanitizedExtJs = extension.jsCode
                     .replace("\u2028", "\\u2028")
                     .replace("\u2029", "\\u2029")
-                val webExtShim = ChromeWebStoreSupport.buildWebExtensionApiShim(extension)
+                val persistedStorage = ExtensionProxyManager.loadExtensionStorageJson(
+                    webView.context,
+                    extension.chromeStoreId.ifBlank { extension.id }
+                )
+                val webExtShim = ChromeWebStoreSupport.buildWebExtensionApiShim(
+                    extension = extension,
+                    activeTabUrl = activeUrl.orEmpty(),
+                    initialStorageJson = persistedStorage
+                )
                 val quotedExtErrorPrefix = JSONObject.quote("Extension error [${extension.name}]:")
                 val jsWrapper = """
                     (function() {

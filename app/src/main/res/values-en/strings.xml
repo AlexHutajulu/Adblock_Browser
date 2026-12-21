@@ -525,4 +525,23 @@
     <string name="ext_cws_banner_install">Install</string>
     <string name="ext_cws_banner_manage">Manage</string>
     <string name="ext_popup_sandbox_subtitle">Isolated WebExtension popup (no local file access)</string>
+    <string name="ext_cws_open_detail_hint">Open an extension detail page first to install it directly in this browser</string>
+    <string name="ext_toolbar_menu_title">Active Extensions</string>
+    <string name="ext_toolbar_menu_empty">No active extensions yet</string>
+    <string name="ext_toolbar_manage_all">Manage Extensions</string>
+    <string name="ext_toolbar_open_store">Open Chrome Web Store</string>
+    <string name="ext_badge_vpn">VPN/Proxy</string>
+    <string name="ext_badge_theme">Home Theme</string>
+    <string name="ext_badge_newtab">New Tab</string>
+    <string name="ext_vpn_connected">VPN/Proxy Active: %1$s</string>
+    <string name="ext_vpn_disconnected">Proxy/VPN disconnected</string>
+    <string name="ext_vpn_disconnect">Disconnect</string>
+    <string name="ext_vpn_connect">Connect Proxy</string>
+    <string name="ext_vpn_manual_title">Configure Extension Proxy (HTTP/HTTPS/SOCKS5)</string>
+    <string name="ext_vpn_server_placeholder">https://proxy.example.com:443 or socks5://host:1080</string>
+    <string name="ext_vpn_username_placeholder">Username (optional)</string>
+    <string name="ext_vpn_password_placeholder">Password (optional)</string>
+    <string name="ext_home_theme_active">Theme: %1$s</string>
+    <string name="ext_home_theme_default">Default Home</string>
+    <string name="ext_popup_run_on_page">Run on This Page</string>
 </resources>
