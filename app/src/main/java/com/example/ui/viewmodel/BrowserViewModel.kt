@@ -287,6 +287,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun saveCurrentTabsToPreferences() {
         tabSaveJob?.cancel()
+        tabSaveJob = null
+        val regularTabs = _tabs.value.filter { !it.isPrivate }
+        settings.saveTabs(regularTabs, _activeTabId.value)
+    }
+
+    private fun saveCurrentTabsToPreferencesDebounced() {
+        tabSaveJob?.cancel()
         tabSaveJob = viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(350L)
             val regularTabs = _tabs.value.filter { !it.isPrivate }
@@ -1602,7 +1609,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (tab.id == tabId) tab.copy(url = url) else tab
             }
         }
-        saveCurrentTabsToPreferences()
+        saveCurrentTabsToPreferencesDebounced()
     }
 
     fun updateTabTitle(tabId: String, title: String) {
@@ -1622,7 +1629,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (tab.id == tabId) tab.copy(title = newTitle) else tab
             }
         }
-        saveCurrentTabsToPreferences()
+        saveCurrentTabsToPreferencesDebounced()
     }
 
     fun updateTabProgress(tabId: String, progress: Int) {
