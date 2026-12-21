@@ -545,11 +545,21 @@ class AdBlockTest {
                 android.content.pm.PackageManager.GET_PROVIDERS
         )
 
-        // 1. Verify unused FOREGROUND_SERVICE permission is removed
+        // 1. Verify FOREGROUND_SERVICE is strictly scoped to mediaPlayback (no broad/unneeded FGS types)
         val requestedPerms = pkgInfo.requestedPermissions?.toList() ?: emptyList()
+        assertTrue(
+            "FOREGROUND_SERVICE must be paired with FOREGROUND_SERVICE_MEDIA_PLAYBACK for background audio keep-alive",
+            requestedPerms.contains(android.Manifest.permission.FOREGROUND_SERVICE) &&
+                requestedPerms.contains("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK")
+        )
         assertFalse(
-            "Unused FOREGROUND_SERVICE permission must not be requested",
-            requestedPerms.contains(android.Manifest.permission.FOREGROUND_SERVICE)
+            "Broad/unneeded foreground service permissions must not be requested",
+            requestedPerms.any {
+                it == "android.permission.FOREGROUND_SERVICE_LOCATION" ||
+                    it == "android.permission.FOREGROUND_SERVICE_CAMERA" ||
+                    it == "android.permission.FOREGROUND_SERVICE_MICROPHONE" ||
+                    it == "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+            }
         )
 
         // 2. Verify allowBackup=false and WebView SafeBrowsing / MetricsOptOut metadata

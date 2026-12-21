@@ -1980,12 +1980,8 @@ class AdBlockWebViewClient(
     timer=setTimeout(runSkip,window.__alexAppInBackground===true?2000:1200);
   }
   runSkip();
-  new MutationObserver(function(muts){
-    if(timer||document.hidden||isTyping()) return;
-    for(var i=0;i<muts.length;i++){
-      if(muts[i].addedNodes&&muts[i].addedNodes.length>0){skip();return;}
-    }
-  }).observe(document.documentElement,{childList:true,subtree:true});
+  new MutationObserver(function(){skip();})
+    .observe(document.documentElement,{childList:true,subtree:true});
 })();
         """.trimIndent()
 
