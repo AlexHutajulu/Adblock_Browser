@@ -6,7 +6,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -14,9 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -29,11 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -69,7 +62,7 @@ fun AdBlockBrandEmblem(
         ) {
             Image(
                 painter = painterResource(id = R.drawable.ic_alex_singularity),
-                contentDescription = "Alex Browser Logo",
+                contentDescription = "AdBlock Browser Logo",
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -106,9 +99,6 @@ fun SplashScreen(onTimeout: () -> Unit) {
         onTimeout()
     }
 
-    val primaryGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-    val tertiaryGlow = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.22f)
-
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -119,28 +109,6 @@ fun SplashScreen(onTimeout: () -> Unit) {
         val layoutProfile = WindowLayoutProfile(maxWidth, maxHeight)
         val isCompactHeight = maxHeight < 540.dp
         val viewportHeight = maxHeight
-
-        // Subtle geometric tonal backdrop accent (flat solid gradient art)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(primaryGlow, Color.Transparent),
-                    center = Offset(size.width * 0.5f, size.height * 0.32f),
-                    radius = size.minDimension * 0.65f
-                ),
-                center = Offset(size.width * 0.5f, size.height * 0.32f),
-                radius = size.minDimension * 0.65f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(tertiaryGlow, Color.Transparent),
-                    center = Offset(size.width * 0.85f, size.height * 0.72f),
-                    radius = size.minDimension * 0.45f
-                ),
-                center = Offset(size.width * 0.85f, size.height * 0.72f),
-                radius = size.minDimension * 0.45f
-            )
-        }
 
         Column(
             modifier = Modifier
@@ -179,33 +147,7 @@ fun SplashScreen(onTimeout: () -> Unit) {
                         modifier = Modifier.scale(emblemScale.value)
                     )
 
-                    Spacer(modifier = Modifier.height(if (isCompactHeight) 14.dp else 20.dp))
-
-                    Surface(
-                        shape = RoundedCornerShape(AdBlockRadius.pill),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "ADSHIELD • QUANTUM-SAFE",
-                                style = MonoBadgeTextStyle,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(if (isCompactHeight) 14.dp else 18.dp))
 
                     Text(
                         text = "AdBlock Browser",
@@ -221,7 +163,7 @@ fun SplashScreen(onTimeout: () -> Unit) {
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "Browser privasi cepat untuk mobile & desktop",
+                        text = "Privasi & pemblokir iklan bawaan",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,

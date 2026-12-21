@@ -414,12 +414,12 @@ fun ConsoleInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
                     }
 
                     val prefix = when(entry.level) {
-                        ConsoleLevel.ERROR -> "❌ "
-                        ConsoleLevel.WARNING -> "⚠️ "
-                        ConsoleLevel.INFO -> "ℹ️ "
-                        ConsoleLevel.DEBUG -> "⚡ "
-                        ConsoleLevel.RESULT -> "◀️ "
-                        else -> "   "
+                        ConsoleLevel.ERROR -> "[ERR] "
+                        ConsoleLevel.WARNING -> "[WARN] "
+                        ConsoleLevel.INFO -> "[INFO] "
+                        ConsoleLevel.DEBUG -> "[DBG] "
+                        ConsoleLevel.RESULT -> "[RES] "
+                        else -> "      "
                     }
 
                     Column(
@@ -1114,7 +1114,7 @@ fun SecurityInspector(tabId: String, state: DevToolsState, viewModel: BrowserVie
                     Column(modifier = Modifier.padding(12.dp)) {
                         if (!sec.lastSslError.isNullOrBlank()) {
                             Text(
-                                text = "⚠️ Last certificate error:\n${sec.lastSslError}",
+                                text = "Last certificate error:\n${sec.lastSslError}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -1122,7 +1122,7 @@ fun SecurityInspector(tabId: String, state: DevToolsState, viewModel: BrowserVie
                         if (!sec.lastSafeBrowsingThreat.isNullOrBlank()) {
                             if (!sec.lastSslError.isNullOrBlank()) Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "🚨 Safe Browsing threat identified:\n${sec.lastSafeBrowsingThreat}",
+                                text = "Safe Browsing threat:\n${sec.lastSafeBrowsingThreat}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )

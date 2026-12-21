@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.BuildConfig
+import com.example.R
 import com.example.manager.DisplayMode
 import com.example.ui.theme.ChromeIncognitoSurface
 import com.example.ui.viewmodel.BrowserTab
@@ -190,6 +191,13 @@ fun CustomWebView(
 
     LaunchedEffect(tab.id, isAppPaused, backgroundPlaybackEnabled, tab.isPlayingAudio) {
         val webView = webViewPool[tab.id] ?: return@LaunchedEffect
+        webView.evaluateJavascript(
+            buildBackgroundPlaybackSyncScript(backgroundPlaybackEnabled),
+            null
+        )
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            updateBackgroundPlaybackDocStartScript(webView, backgroundPlaybackEnabled)
+        }
         if (isAppPaused && !backgroundPlaybackEnabled && !tab.isPlayingAudio) {
             webView.onPause()
         } else {
@@ -516,6 +524,20 @@ fun CustomWebView(
                                 return
                             }
 
+                            val matchedBlacklistRule = viewModel.findMatchingBlacklistRule(trimmed)
+                            if (matchedBlacklistRule != null) {
+                                Log.w(TAG, "Blocked openUrlInNewTab by manual blacklist ($matchedBlacklistRule): $trimmed")
+                                mainHandler.post {
+                                    viewModel.incrementBlockedStats(trimmed, "Blacklist")
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        context.getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                return
+                            }
+
                             val mainPageUrl = viewModel.tabs.value.find { it.id == tab.id }?.url ?: currentPageUrlRef.get()
                             val isAdRedirect = viewModel.adBlockMode.value != com.example.manager.AdBlockMode.OFF &&
                                 alexShieldV5Client.shouldBlockNavigationRedirect(trimmed, mainPageUrl, hasRecentGesture)
@@ -560,8 +582,8 @@ fun CustomWebView(
                                     context = context.applicationContext,
                                     webView = wvRef,
                                     playing = isPlaying,
-                                    title = fallbackTitle.ifBlank { "AlexBrowser Media" },
-                                    artist = fallbackHost.ifBlank { "AlexBrowser" },
+                                    title = fallbackTitle.ifBlank { "AdBlock Browser Media" },
+                                    artist = fallbackHost.ifBlank { "AdBlock Browser" },
                                     isPrivate = tab.isPrivate
                                 )
                             }
@@ -583,13 +605,13 @@ fun CustomWebView(
                                     currentTabSnapshot?.title?.takeIf { it.isNotBlank() } ?: wvRef.title.orEmpty()
                                 }
                                 val resolvedArtist = artist.trim().ifBlank {
-                                    safeHost(currentTabSnapshot?.url ?: currentPageUrlRef.get()).ifBlank { "AlexBrowser" }
+                                    safeHost(currentTabSnapshot?.url ?: currentPageUrlRef.get()).ifBlank { "AdBlock Browser" }
                                 }
                                 com.example.manager.BackgroundMediaController.updateMediaMetadata(
                                     context = context.applicationContext,
                                     webView = wvRef,
                                     playing = isPlaying,
-                                    title = resolvedTitle.ifBlank { "AlexBrowser Media" },
+                                    title = resolvedTitle.ifBlank { "AdBlock Browser Media" },
                                     artist = resolvedArtist,
                                     positionSec = if (currentTimeSec.isFinite()) currentTimeSec else 0.0,
                                     durationSec = if (durationSec.isFinite()) durationSec else 0.0,
@@ -685,7 +707,7 @@ fun CustomWebView(
                             mainHandler.post {
                                 val started = viewModel.downloadManager.startDownload(
                                     url = dataUri,
-                                    userAgent = "AlexBrowser/BlobDownload",
+                                    userAgent = "AdBlockBrowser/BlobDownload",
                                     fileName = sanitizedName,
                                     mimeType = boundMime,
                                     domain = originHost.ifBlank { "blob" },
@@ -742,10 +764,9 @@ fun CustomWebView(
                     com.example.manager.DocumentStartCosmetics.install(this)
                     if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         try {
-                            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                            updateBackgroundPlaybackDocStartScript(
                                 this,
-                                buildBackgroundPlaybackDocStartScript(),
-                                setOf("*")
+                                viewModel.backgroundPlaybackEnabled.value
                             )
                             // Install at document start to avoid racing inline scripts in <head>.
                             androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
@@ -869,9 +890,12 @@ fun CustomWebView(
                                         null
                                     )
                                 }
-                                if (viewModel.backgroundPlaybackEnabled.value) {
-                                    view.evaluateJavascript(buildBackgroundPlaybackDocStartScript(), null)
-                                }
+                                view.evaluateJavascript(
+                                    buildBackgroundPlaybackDocStartScript(
+                                        enabled = viewModel.backgroundPlaybackEnabled.value
+                                    ),
+                                    null
+                                )
                                 alexShieldV5Client.onPageStarted(view, url, favicon)
                                 com.example.manager.SecurityGuardEngine.injectClientSecurityScript(
                                     webView = view,
@@ -992,9 +1016,12 @@ fun CustomWebView(
                             viewModel.updateTabTitle(tab.id, title)
                             viewModel.handlePageLoadComplete(title, url, tab.isPrivate)
                             
-                            if (viewModel.backgroundPlaybackEnabled.value) {
-                                view?.evaluateJavascript(buildBackgroundPlaybackDocStartScript(), null)
-                            }
+                            view?.evaluateJavascript(
+                                buildBackgroundPlaybackDocStartScript(
+                                    enabled = viewModel.backgroundPlaybackEnabled.value
+                                ),
+                                null
+                            )
                             view?.evaluateJavascript("""
                                 (function() {
                                     if (!window.__middleClickInjected) {
@@ -1061,7 +1088,7 @@ fun CustomWebView(
                                                     return !m.paused && !m.ended && m.readyState > 1;
                                                 });
                                                 var metaTitle = document.title || '';
-                                                var metaArtist = location.hostname.replace(/^www\./, '') || 'AlexBrowser';
+                                                var metaArtist = location.hostname.replace(/^www\./, '') || 'AdBlock Browser';
                                                 if (navigator.mediaSession && navigator.mediaSession.metadata) {
                                                     if (navigator.mediaSession.metadata.title) metaTitle = navigator.mediaSession.metadata.title;
                                                     if (navigator.mediaSession.metadata.artist) metaArtist = navigator.mediaSession.metadata.artist;
@@ -1291,11 +1318,42 @@ fun CustomWebView(
                             val trackerActive = viewModel.trackerBlockEnabled.value
                             syncAlexShieldV5State(syncZapperRules = false)
                             if (view != null && request != null) {
+                                val matchedBlacklistRule = if (requestUrl != null) {
+                                    viewModel.findMatchingBlacklistRule(requestUrl)
+                                } else {
+                                    null
+                                }
+                                if (matchedBlacklistRule != null && requestUrl != null) {
+                                    viewModel.incrementBlockedStats(requestUrl, "Blacklist")
+                                    if (entryId != null) {
+                                        viewModel.updateNetworkBlocked(
+                                            tab.id,
+                                            entryId,
+                                            "Blocked by Manual Blacklist ($matchedBlacklistRule)"
+                                        )
+                                    }
+                                    return if (request.isForMainFrame) {
+                                        mainHandler.post {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                        buildManualBlacklistBlockedResponse(context, matchedBlacklistRule)
+                                    } else {
+                                        alexShieldV5Client.emptyResponse(
+                                            request.url,
+                                            request.requestHeaders?.get("Accept")
+                                        )
+                                    }
+                                }
+
                                 if (currentMode != com.example.manager.AdBlockMode.OFF || trackerActive) {
                                     val v5Blocked = alexShieldV5Client.shouldInterceptRequest(view, request)
                                     if (v5Blocked != null) {
                                         if (entryId != null) {
-                                            viewModel.updateNetworkBlocked(tab.id, entryId, "Blocked by AlexShield")
+                                            viewModel.updateNetworkBlocked(tab.id, entryId, "Blocked by AdShield")
                                         }
                                         return v5Blocked
                                     }
@@ -1359,6 +1417,29 @@ fun CustomWebView(
                                 !url.startsWith("http://", ignoreCase = true)
                             ) {
                                 Log.w(TAG, "Blocked unsupported navigation scheme: $url")
+                                return true
+                            }
+
+                            val matchedBlacklistRule = viewModel.findMatchingBlacklistRule(url)
+                            if (matchedBlacklistRule != null) {
+                                Log.w(TAG, "Blocked navigation by manual blacklist ($matchedBlacklistRule): $url")
+                                if (request.isForMainFrame) {
+                                    view?.stopLoading()
+                                }
+                                viewModel.incrementBlockedStats(url, "Blacklist")
+                                android.widget.Toast.makeText(
+                                    view?.context ?: context,
+                                    (view?.context ?: context).getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                                if (request.isForMainFrame) {
+                                    val latestTab = viewModel.tabs.value.find { it.id == tab.id }
+                                    val mainPageUrl = latestTab?.url ?: ""
+                                    val isNewPopupTab = view?.canGoBack() != true && viewModel.tabs.value.size > 1 && mainPageUrl != url
+                                    if (isNewPopupTab) {
+                                        viewModel.removeTab(tab.id)
+                                    }
+                                }
                                 return true
                             }
                             
@@ -1487,12 +1568,22 @@ fun CustomWebView(
                                                 )
                                             }
                                             val mainPageUrl = viewModel.tabs.value.find { it.id == tab.id }?.url ?: currentPageUrlRef.get()
+                                            val matchedBlacklistRule = viewModel.findMatchingBlacklistRule(finalPopupUrl)
+                                                ?: viewModel.findMatchingBlacklistRule(trimmedUrl)
                                             val isJudolPopup = !isTrustedHost && com.example.manager.SecurityGuardEngine.isOnlineGamblingUrl(finalPopupUrl)
                                             val blockedByAdGuard = viewModel.adBlockMode.value != com.example.manager.AdBlockMode.OFF &&
                                                 (viewModel.blockSuspiciousRedirects.value || viewModel.blockHiddenPopups.value) &&
                                                 alexShieldV5Client.shouldBlockNavigationRedirect(finalPopupUrl, mainPageUrl, isUserGesture)
 
-                                            if ((!isUserGesture && viewModel.blockHiddenPopups.value) || isJudolPopup || blockedByAdGuard) {
+                                            if (matchedBlacklistRule != null) {
+                                                Log.w(TAG, "Blocked popup tab by manual blacklist ($matchedBlacklistRule): $finalPopupUrl")
+                                                viewModel.incrementBlockedStats(finalPopupUrl, "Blacklist")
+                                                android.widget.Toast.makeText(
+                                                    view.context,
+                                                    view.context.getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            } else if ((!isUserGesture && viewModel.blockHiddenPopups.value) || isJudolPopup || blockedByAdGuard) {
                                                 Log.w(TAG, "Auto-blocked popup tab for URL: $finalPopupUrl")
                                                 viewModel.incrementBlockedStats(finalPopupUrl, "Popup")
                                                 android.widget.Toast.makeText(
@@ -1897,6 +1988,50 @@ fun CustomWebView(
                                     viewModel.addNewTab(hitUrl, isPrivate = tab.isPrivate)
                                     true
                                 }
+                                menu.add(context.getString(R.string.context_menu_block_link)).setOnMenuItemClickListener {
+                                    when (val res = viewModel.addBlacklistedLink(hitUrl, blockWholeDomain = false)) {
+                                        is com.example.manager.LinkBlacklistAddResult.Added -> {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.blacklist_added_toast, res.normalizedRule),
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                        is com.example.manager.LinkBlacklistAddResult.Rejected -> {
+                                            val errMsg = when (res.error) {
+                                                com.example.manager.LinkBlacklistValidationError.DUPLICATE ->
+                                                    context.getString(R.string.blacklist_err_duplicate)
+                                                com.example.manager.LinkBlacklistValidationError.LIMIT_REACHED ->
+                                                    context.getString(R.string.blacklist_err_limit)
+                                                else -> context.getString(R.string.blacklist_err_invalid)
+                                            }
+                                            android.widget.Toast.makeText(context, errMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    true
+                                }
+                                menu.add(context.getString(R.string.context_menu_block_domain)).setOnMenuItemClickListener {
+                                    when (val res = viewModel.addBlacklistedLink(hitUrl, blockWholeDomain = true)) {
+                                        is com.example.manager.LinkBlacklistAddResult.Added -> {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.blacklist_added_toast, res.normalizedRule),
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                        is com.example.manager.LinkBlacklistAddResult.Rejected -> {
+                                            val errMsg = when (res.error) {
+                                                com.example.manager.LinkBlacklistValidationError.DUPLICATE ->
+                                                    context.getString(R.string.blacklist_err_duplicate)
+                                                com.example.manager.LinkBlacklistValidationError.LIMIT_REACHED ->
+                                                    context.getString(R.string.blacklist_err_limit)
+                                                else -> context.getString(R.string.blacklist_err_invalid)
+                                            }
+                                            android.widget.Toast.makeText(context, errMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    true
+                                }
                             }
                         }
                         
@@ -1943,8 +2078,12 @@ fun CustomWebView(
                             initialUrlToLoad,
                             viewModel.httpsOnlyMode.value
                         )
-                        val headers = mapOf("DNT" to "1")
-                        loadUrl(safeLoadUrl, headers)
+                        if (viewModel.isUrlBlacklisted(safeLoadUrl)) {
+                            viewModel.reportManualBlacklistBlocked(safeLoadUrl)
+                        } else {
+                            val headers = mapOf("DNT" to "1")
+                            loadUrl(safeLoadUrl, headers)
+                        }
                     }
                 }
             }.apply {
@@ -2052,8 +2191,12 @@ fun CustomWebView(
                 tab.url,
                 viewModel.httpsOnlyMode.value
             )
-            val headers = buildNavigationHeaders(viewModel.dataSaverEnabled.value)
-            webView.loadUrl(safeLoadUrl, headers)
+            if (viewModel.isUrlBlacklisted(safeLoadUrl)) {
+                viewModel.reportManualBlacklistBlocked(safeLoadUrl)
+            } else {
+                val headers = buildNavigationHeaders(viewModel.dataSaverEnabled.value)
+                webView.loadUrl(safeLoadUrl, headers)
+            }
         }
     }
 
@@ -2071,8 +2214,12 @@ fun CustomWebView(
                         action.url,
                         viewModel.httpsOnlyMode.value
                     )
-                    val headers = buildNavigationHeaders(viewModel.dataSaverEnabled.value)
-                    webView.loadUrl(safeLoadUrl, headers)
+                    if (viewModel.isUrlBlacklisted(safeLoadUrl)) {
+                        viewModel.reportManualBlacklistBlocked(safeLoadUrl)
+                    } else {
+                        val headers = buildNavigationHeaders(viewModel.dataSaverEnabled.value)
+                        webView.loadUrl(safeLoadUrl, headers)
+                    }
                 }
             }
             is BrowserViewModel.NavigationAction.GoBack -> {
@@ -2095,7 +2242,12 @@ fun CustomWebView(
                             tab.url,
                             viewModel.httpsOnlyMode.value
                         )
-                        webView.loadUrl(safeLoadUrl, buildNavigationHeaders(viewModel.dataSaverEnabled.value))
+                        if (viewModel.isUrlBlacklisted(safeLoadUrl)) {
+                            viewModel.reportManualBlacklistBlocked(safeLoadUrl)
+                            viewModel.updateTabLoading(tab.id, false)
+                        } else {
+                            webView.loadUrl(safeLoadUrl, buildNavigationHeaders(viewModel.dataSaverEnabled.value))
+                        }
                     } else {
                         viewModel.updateTabLoading(tab.id, false)
                     }
@@ -2195,6 +2347,78 @@ private fun safeHost(url: String?): String {
     }
 }
 
+private fun escapeHtmlText(value: String): String {
+    val sb = StringBuilder(value.length + 16)
+    for (ch in value) {
+        when (ch) {
+            '&' -> sb.append("&amp;")
+            '<' -> sb.append("&lt;")
+            '>' -> sb.append("&gt;")
+            '"' -> sb.append("&quot;")
+            '\'' -> sb.append("&#39;")
+            else -> sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
+
+private fun buildManualBlacklistBlockedResponse(
+    context: android.content.Context,
+    matchedRule: String
+): WebResourceResponse {
+    val title = escapeHtmlText(context.getString(R.string.blacklist_blocked_page_title))
+    val body = escapeHtmlText(context.getString(R.string.blacklist_blocked_page_body))
+    val safeRule = escapeHtmlText(matchedRule)
+    val html = """
+        <!doctype html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>$title</title>
+          <style>
+            :root { color-scheme: light dark; }
+            body {
+              margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+              font-family: system-ui, -apple-system, sans-serif; padding: 24px; box-sizing: border-box;
+              background: #111318; color: #e2e5ec;
+            }
+            @media (prefers-color-scheme: light) {
+              body { background: #f5f7fb; color: #191c22; }
+              .card { background: #ffffff; border-color: #dce1ea; }
+              .rule { background: #f0f3f8; color: #b3261e; }
+            }
+            .card {
+              max-width: 420px; width: 100%; border-radius: 18px; padding: 24px;
+              background: #1b1f27; border: 1px solid #2e3440; text-align: center;
+            }
+            h1 { margin: 0 0 8px; font-size: 20px; font-weight: 700; }
+            p { margin: 0 0 14px; font-size: 14px; opacity: 0.85; line-height: 1.45; }
+            .rule {
+              font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all;
+              padding: 10px 12px; border-radius: 10px; background: #261b1d; color: #f2b8b5;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <h1>$title</h1>
+            <p>$body</p>
+            <div class="rule">$safeRule</div>
+          </div>
+        </body>
+        </html>
+    """.trimIndent()
+    return WebResourceResponse(
+        "text/html",
+        "UTF-8",
+        403,
+        "Blocked",
+        mapOf("Cache-Control" to "no-store"),
+        java.io.ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
+    )
+}
+
 private fun isHostInSet(host: String, domains: Set<String>): Boolean {
     if (host.isBlank()) return false
     return domains.any { domain ->
@@ -2244,32 +2468,127 @@ private tailrec fun android.content.Context.findHostActivity(): android.app.Acti
     else -> null
 }
 
-internal fun buildBackgroundPlaybackDocStartScript(): String = """
+private val bgPlaybackScriptHandlers = java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>()
+private val bgPlaybackScriptStates = java.util.WeakHashMap<WebView, Boolean>()
+
+private fun updateBackgroundPlaybackDocStartScript(webView: WebView, enabled: Boolean) {
+    try {
+        synchronized(bgPlaybackScriptHandlers) {
+            if (bgPlaybackScriptStates[webView] == enabled && bgPlaybackScriptHandlers.containsKey(webView)) {
+                return
+            }
+            bgPlaybackScriptHandlers.remove(webView)?.remove()
+            val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                buildBackgroundPlaybackDocStartScript(enabled = enabled),
+                setOf("*")
+            )
+            bgPlaybackScriptHandlers[webView] = handler
+            bgPlaybackScriptStates[webView] = enabled
+        }
+    } catch (_: Throwable) {}
+}
+
+internal fun buildBackgroundPlaybackSyncScript(enabled: Boolean): String = """
 (function() {
+    try {
+        window.__alexBgPlaybackEnabled = $enabled;
+        if (!$enabled) {
+            window.__alexBgTransitionUntil = 0;
+            document.querySelectorAll('video, audio').forEach(function(v) {
+                v.__alexKeepPlaying = false;
+            });
+        }
+    } catch (e) {}
+})();
+""".trimIndent()
+
+internal fun buildBackgroundTransitionResumeScript(): String = """
+(function() {
+    try {
+        if (window.__alexBgPlaybackEnabled !== true) return;
+        window.__alexBgTransitionUntil = Date.now() + 1200;
+        document.querySelectorAll('video, audio').forEach(function(v) {
+            if (v.__alexKeepPlaying && v.paused && !v.ended && window.__alexExplicitMediaPause !== true) {
+                var p = v.play();
+                if (p && typeof p.catch === 'function') p.catch(function() {});
+            }
+        });
+    } catch (e) {}
+})();
+""".trimIndent()
+
+internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): String = """
+(function() {
+    window.__alexBgPlaybackEnabled = $enabled;
+    if (!$enabled) {
+        window.__alexBgTransitionUntil = 0;
+        try {
+            document.querySelectorAll('video, audio').forEach(function(v) {
+                v.__alexKeepPlaying = false;
+            });
+        } catch (e) {}
+    }
     if (window.__alexBgVisibilitySpoofed) return;
     window.__alexBgVisibilitySpoofed = true;
     try {
-        var visibleDesc = { get: function() { return 'visible'; }, configurable: true };
-        var hiddenDesc = { get: function() { return false; }, configurable: true };
-        Object.defineProperty(document, 'visibilityState', visibleDesc);
-        Object.defineProperty(document, 'webkitVisibilityState', visibleDesc);
+        var docProto = (typeof Document !== 'undefined' && Document.prototype) ? Document.prototype : null;
+        var origVisDesc = docProto ? Object.getOwnPropertyDescriptor(docProto, 'visibilityState') : null;
+        var origWebkitVisDesc = docProto ? Object.getOwnPropertyDescriptor(docProto, 'webkitVisibilityState') : null;
+        var origHiddenDesc = docProto ? Object.getOwnPropertyDescriptor(docProto, 'hidden') : null;
+        var origWebkitHiddenDesc = docProto ? Object.getOwnPropertyDescriptor(docProto, 'webkitHidden') : null;
+        var origHasFocus = (docProto && typeof docProto.hasFocus === 'function')
+            ? docProto.hasFocus
+            : (typeof document.hasFocus === 'function' ? document.hasFocus : null);
+
+        var makeVisibleDesc = function(origDesc) {
+            return {
+                get: function() {
+                    if (window.__alexBgPlaybackEnabled === true) return 'visible';
+                    if (origDesc && typeof origDesc.get === 'function') return origDesc.get.call(this);
+                    return 'visible';
+                },
+                configurable: true
+            };
+        };
+        var makeHiddenDesc = function(origDesc) {
+            return {
+                get: function() {
+                    if (window.__alexBgPlaybackEnabled === true) return false;
+                    if (origDesc && typeof origDesc.get === 'function') return origDesc.get.call(this);
+                    return false;
+                },
+                configurable: true
+            };
+        };
+        var visDesc = makeVisibleDesc(origVisDesc);
+        var webkitVisDesc = makeVisibleDesc(origWebkitVisDesc);
+        var hiddenDesc = makeHiddenDesc(origHiddenDesc);
+        var webkitHiddenDesc = makeHiddenDesc(origWebkitHiddenDesc);
+
+        Object.defineProperty(document, 'visibilityState', visDesc);
+        Object.defineProperty(document, 'webkitVisibilityState', webkitVisDesc);
         Object.defineProperty(document, 'hidden', hiddenDesc);
-        Object.defineProperty(document, 'webkitHidden', hiddenDesc);
-        if (typeof Document !== 'undefined' && Document.prototype) {
+        Object.defineProperty(document, 'webkitHidden', webkitHiddenDesc);
+        if (docProto) {
             try {
-                Object.defineProperty(Document.prototype, 'visibilityState', visibleDesc);
-                Object.defineProperty(Document.prototype, 'webkitVisibilityState', visibleDesc);
-                Object.defineProperty(Document.prototype, 'hidden', hiddenDesc);
-                Object.defineProperty(Document.prototype, 'webkitHidden', hiddenDesc);
+                Object.defineProperty(docProto, 'visibilityState', visDesc);
+                Object.defineProperty(docProto, 'webkitVisibilityState', webkitVisDesc);
+                Object.defineProperty(docProto, 'hidden', hiddenDesc);
+                Object.defineProperty(docProto, 'webkitHidden', webkitHiddenDesc);
             } catch (e) {}
         }
-        document.hasFocus = function() { return true; };
-        if (typeof Document !== 'undefined' && Document.prototype) {
-            try { Document.prototype.hasFocus = function() { return true; }; } catch (e) {}
+        var wrappedHasFocus = function() {
+            if (window.__alexBgPlaybackEnabled === true) return true;
+            return origHasFocus ? origHasFocus.call(this) : true;
+        };
+        document.hasFocus = wrappedHasFocus;
+        if (docProto) {
+            try { docProto.hasFocus = wrappedHasFocus; } catch (e) {}
         }
 
         var blockBgEvent = function(e) {
-            if (e) {
+            if (window.__alexBgPlaybackEnabled === true && e) {
                 e.stopImmediatePropagation();
                 e.stopPropagation();
             }
@@ -2280,28 +2599,21 @@ internal fun buildBackgroundPlaybackDocStartScript(): String = """
         });
 
         window.addEventListener('blur', function(e) {
-            if (!e || e.target === window || e.target === document) {
+            if (window.__alexBgPlaybackEnabled === true && (!e || e.target === window || e.target === document)) {
                 e.stopImmediatePropagation();
             }
         }, true);
 
-        var lastUserActionTs = 0;
         var isInputElement = function(el) {
             if (!el) return false;
             var tag = (el.tagName || '').toUpperCase();
             return tag === 'INPUT' || tag === 'TEXTAREA' || !!el.isContentEditable;
         };
-        var markUserAction = function(e) {
-            var t = e && e.target;
-            if (isInputElement(t) || isInputElement(document.activeElement)) {
-                try { window._lact = Date.now(); } catch (err) {}
-                return;
-            }
-            lastUserActionTs = Date.now();
+        var markActivity = function() {
             try { window._lact = Date.now(); } catch (err) {}
         };
-        ['pointerdown', 'touchstart', 'mousedown', 'keydown', 'click'].forEach(function(evt) {
-            window.addEventListener(evt, markUserAction, true);
+        ['pointerdown', 'touchstart', 'touchend', 'mousedown', 'keydown', 'click'].forEach(function(evt) {
+            window.addEventListener(evt, markActivity, true);
         });
 
         // Prevent YouTube player relayout/stutter when soft keyboard (IME) opens
@@ -2319,20 +2631,24 @@ internal fun buildBackgroundPlaybackDocStartScript(): String = """
                 }, true);
             }
             setInterval(function() {
-                try { window._lact = Date.now(); } catch (e) {}
+                if (window.__alexBgPlaybackEnabled === true) {
+                    try { window._lact = Date.now(); } catch (e) {}
+                }
             }, 25000);
         }
 
-        // Prevent automatic pause when switching tabs or minimizing app
+        // Track active media state; only rescue pauses during an explicit background transition.
         document.addEventListener('play', function(e) {
             var v = e && e.target;
             if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO')) {
+                window.__alexExplicitMediaPause = false;
                 v.__alexKeepPlaying = true;
             }
         }, true);
         document.addEventListener('playing', function(e) {
             var v = e && e.target;
             if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO')) {
+                window.__alexExplicitMediaPause = false;
                 v.__alexKeepPlaying = true;
             }
         }, true);
@@ -2345,27 +2661,28 @@ internal fun buildBackgroundPlaybackDocStartScript(): String = """
         document.addEventListener('pause', function(e) {
             var v = e && e.target;
             if (!v || (v.tagName !== 'VIDEO' && v.tagName !== 'AUDIO')) return;
-            if (v.ended) {
-                v.__alexKeepPlaying = false;
-                return;
-            }
-            var now = Date.now();
-            var isUserInitiated = (now - lastUserActionTs) < 850 || window.__alexExplicitMediaPause === true;
-            if (isUserInitiated) {
+            if (v.ended || window.__alexExplicitMediaPause === true) {
                 v.__alexKeepPlaying = false;
                 window.__alexExplicitMediaPause = false;
                 return;
             }
-            if (v.__alexKeepPlaying && v.readyState >= 2) {
+            var inBgTransition = window.__alexBgPlaybackEnabled === true &&
+                typeof window.__alexBgTransitionUntil === 'number' &&
+                Date.now() < window.__alexBgTransitionUntil;
+            if (inBgTransition && v.__alexKeepPlaying && v.readyState >= 2) {
                 setTimeout(function() {
                     try {
-                        if (v.paused && !v.ended && v.__alexKeepPlaying) {
+                        if (v.paused && !v.ended && v.__alexKeepPlaying &&
+                            window.__alexBgPlaybackEnabled === true &&
+                            window.__alexExplicitMediaPause !== true) {
                             var p = v.play();
                             if (p && typeof p.catch === 'function') p.catch(function(){});
                         }
                     } catch (err) {}
                 }, 60);
+                return;
             }
+            v.__alexKeepPlaying = false;
         }, true);
     } catch(e) {}
 })();
@@ -2391,6 +2708,10 @@ fun WebView.safeDestroy() {
         onPause()
         clearHistory()
         NativeMessageBridge.removeAll(this)
+        synchronized(bgPlaybackScriptHandlers) {
+            bgPlaybackScriptHandlers.remove(this)?.remove()
+            bgPlaybackScriptStates.remove(this)
+        }
         webChromeClient = null
         loadUrl("about:blank")
         removeAllViews()

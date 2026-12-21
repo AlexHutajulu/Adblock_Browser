@@ -12,7 +12,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
@@ -50,7 +49,8 @@ import com.example.ui.viewmodel.BrowserViewModel
 import kotlin.math.roundToInt
 
 /**
- * Full-screen Post-Quantum Password Vault dialog with mandatory [SecureFlagPolicy.SecureOn],
+ * Full-screen Post-Quantum Password Vault dialog with adaptive responsive layout,
+ * default [SecureFlagPolicy.SecureOn] (respecting user's allowScreenRecording toggle),
  * device biometric / PIN unlock gate (scoped strictly to the vault), CSPRNG password generator,
  * and sensitive auto-clearing clipboard copy.
  */
@@ -66,6 +66,8 @@ fun PasswordVaultDialog(
     val passwords by viewModel.savedPasswordsState.collectAsState()
     val biometricLockEnabled by viewModel.vaultBiometricLockEnabled.collectAsState()
     val isVaultUnlocked by viewModel.isPasswordVaultUnlocked.collectAsState()
+    val allowScreenRecording by viewModel.allowScreenRecording.collectAsState()
+    val vaultSecurePolicy = if (allowScreenRecording) SecureFlagPolicy.SecureOff else SecureFlagPolicy.SecureOn
 
     val availability = remember(context) { BiometricLockManager.checkAvailability(context) }
     val requiresUnlock = biometricLockEnabled && !isVaultUnlocked
@@ -142,6 +144,7 @@ fun PasswordVaultDialog(
         PasswordEditorDialog(
             initialEntry = editingEntry,
             suggestedOrigin = suggestedOrigin,
+            securePolicy = vaultSecurePolicy,
             onSave = { origin, siteName, username, password, notes ->
                 viewModel.savePasswordCredential(
                     originInput = origin,
@@ -176,7 +179,7 @@ fun PasswordVaultDialog(
     pendingDeleteItem?.let { item ->
         AlertDialog(
             onDismissRequest = { pendingDeleteItem = null },
-            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            properties = DialogProperties(securePolicy = vaultSecurePolicy),
             title = {
                 Text(
                     text = stringResource(R.string.vault_delete_confirm_title),
@@ -214,10 +217,15 @@ fun PasswordVaultDialog(
         onDismissRequest = closeVault,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            securePolicy = SecureFlagPolicy.SecureOn
+            decorFitsSystemWindows = false,
+            securePolicy = vaultSecurePolicy
         )
     ) {
         Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding(),
+            contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 TopAppBar(
                     title = {
@@ -266,138 +274,164 @@ fun PasswordVaultDialog(
                 }
             }
         ) { innerPadding ->
-            if (requiresUnlock) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                val isCompactHeight = maxHeight < 520.dp
+                val isCompactWidth = maxWidth < 360.dp
+                val outerHorizontalPad = if (isCompactWidth) 14.dp else 20.dp
+                val outerVerticalPad = if (isCompactHeight) 12.dp else 20.dp
+
+                if (requiresUnlock) {
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 420.dp),
-                        shape = RoundedCornerShape(AdBlockRadius.xl),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = outerHorizontalPad, vertical = outerVerticalPad),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 440.dp),
+                            shape = RoundedCornerShape(AdBlockRadius.xl),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         ) {
-                            Icon(
-                                imageVector = if (availability == BiometricLockManager.BiometricAvailability.AVAILABLE) {
-                                    Icons.Outlined.Fingerprint
-                                } else {
-                                    Icons.Outlined.Lock
-                                },
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(56.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.vault_locked_title),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = stringResource(R.string.vault_locked_subtitle),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            if (availability == BiometricLockManager.BiometricAvailability.AVAILABLE) {
-                                Button(
-                                    onClick = launchBiometricPrompt,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Fingerprint,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(text = stringResource(R.string.vault_unlock_button))
-                                }
-                            } else {
+                            Column(
+                                modifier = Modifier.padding(if (isCompactHeight || isCompactWidth) 18.dp else 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 10.dp else 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (availability == BiometricLockManager.BiometricAvailability.AVAILABLE) {
+                                        Icons.Outlined.Fingerprint
+                                    } else {
+                                        Icons.Outlined.Lock
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(if (isCompactHeight) 42.dp else 56.dp)
+                                )
                                 Text(
-                                    text = stringResource(R.string.vault_no_biometric_notice),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.tertiary,
+                                    text = stringResource(R.string.vault_locked_title),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold,
                                     textAlign = TextAlign.Center
                                 )
-                                OutlinedButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                }
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(text = stringResource(R.string.vault_open_device_security))
-                                }
-                                Button(
-                                    onClick = { viewModel.unlockPasswordVault() },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(text = stringResource(R.string.vault_continue_without_biometric))
+                                Text(
+                                    text = stringResource(R.string.vault_locked_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                if (availability == BiometricLockManager.BiometricAvailability.AVAILABLE) {
+                                    Button(
+                                        onClick = launchBiometricPrompt,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Fingerprint,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.vault_unlock_button),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = stringResource(R.string.vault_no_biometric_notice),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.vault_open_device_security),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { viewModel.unlockPasswordVault() },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.vault_continue_without_biometric),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    if (passwords.isNotEmpty()) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text(text = stringResource(R.string.vault_search_hint)) },
-                            leadingIcon = { Icon(imageVector = Icons.Outlined.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(imageVector = Icons.Outlined.Close, contentDescription = null)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 720.dp)
+                            .align(Alignment.TopCenter)
+                    ) {
+                        if (passwords.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text(text = stringResource(R.string.vault_search_hint)) },
+                                leadingIcon = { Icon(imageVector = Icons.Outlined.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(imageVector = Icons.Outlined.Close, contentDescription = null)
+                                        }
                                     }
-                                }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(AdBlockRadius.pill),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                        )
-                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(AdBlockRadius.pill),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = outerHorizontalPad, vertical = 10.dp)
+                            )
+                        }
 
-                    if (filteredPasswords.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
+                        if (filteredPasswords.isEmpty()) {
                             Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 96.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Key,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(52.dp)
+                                    modifier = Modifier.size(if (isCompactHeight) 42.dp else 52.dp)
                                 )
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Text(
                                     text = if (searchQuery.isNotBlank()) {
                                         stringResource(R.string.vault_no_search_results)
@@ -409,6 +443,7 @@ fun PasswordVaultDialog(
                                     textAlign = TextAlign.Center
                                 )
                                 if (searchQuery.isBlank()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = stringResource(R.string.vault_empty_subtitle),
                                         style = MaterialTheme.typography.bodySmall,
@@ -417,13 +452,17 @@ fun PasswordVaultDialog(
                                     )
                                 }
                             }
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = outerHorizontalPad,
+                                    end = outerHorizontalPad,
+                                    top = 4.dp,
+                                    bottom = 96.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                             items(filteredPasswords, key = { it.id }) { item ->
                                 val revealed = revealedMap[item.id]
                                 val canFillCurrentPage = onFillIntoActivePage != null &&
@@ -540,6 +579,7 @@ fun PasswordVaultDialog(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -716,10 +756,12 @@ private fun PasswordVaultCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PasswordEditorDialog(
     initialEntry: PasswordVaultManager.DecryptedPasswordEntry?,
     suggestedOrigin: String = "",
+    securePolicy: SecureFlagPolicy = SecureFlagPolicy.SecureOn,
     onSave: (origin: String, siteName: String, username: String, password: String, notes: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -770,18 +812,26 @@ private fun PasswordEditorDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            securePolicy = SecureFlagPolicy.SecureOn
+            decorFitsSystemWindows = false,
+            securePolicy = securePolicy
         )
     ) {
-        Surface(
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 500.dp)
-                .heightIn(max = 680.dp),
-            shape = RoundedCornerShape(AdBlockRadius.xl),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
         ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 500.dp)
+                    .heightIn(max = maxHeight),
+                shape = RoundedCornerShape(AdBlockRadius.xl),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
             Column(
                 modifier = Modifier
                     .padding(20.dp)
@@ -864,7 +914,7 @@ private fun PasswordEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
+                        imageVector = Icons.Outlined.Key,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
@@ -904,9 +954,10 @@ private fun PasswordEditorDialog(
                                 onValueChange = { genLength = it },
                                 valueRange = 12f..48f
                             )
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 FilterChip(
                                     selected = genUpper,
@@ -988,6 +1039,7 @@ private fun PasswordEditorDialog(
                         Text(text = stringResource(R.string.vault_action_save))
                     }
                 }
+            }
             }
         }
     }

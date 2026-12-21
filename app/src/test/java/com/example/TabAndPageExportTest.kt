@@ -120,7 +120,7 @@ class TabAndPageExportTest {
     fun testPageExportPrintSanitizationAndOfflineReadingListLifecycle() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
 
-        assertEquals("AlexBrowser_Page", PageExportManager.sanitizePrintJobName("   ///   "))
+        assertEquals("AdBlockBrowser_Page", PageExportManager.sanitizePrintJobName("   ///   "))
         assertEquals("Post-Quantum Guide 2026", PageExportManager.sanitizePrintJobName("Post-Quantum\nGuide: 2026"))
 
         // Incognito and non-http(s) URLs must be rejected for offline saving.

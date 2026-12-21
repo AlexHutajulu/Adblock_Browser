@@ -198,7 +198,7 @@ class MainActivity : AppCompatActivity() {
             val systemDark = isSystemInDarkTheme()
             
             LaunchedEffect(allowScreenRecording, hasIncognitoTab) {
-                // Enforce FLAG_SECURE whenever any incognito tab exists (including tab bars/sidebars) unless user opted out.
+                // Enforce FLAG_SECURE whenever any incognito tab exists unless user explicitly allows screenshots.
                 val shouldBlockCapture = !BuildConfig.DEBUG &&
                     hasIncognitoTab &&
                     !allowScreenRecording
@@ -209,6 +209,16 @@ class MainActivity : AppCompatActivity() {
                     )
                 } else {
                     window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    try {
+                        setRecentsScreenshotEnabled(!shouldBlockCapture)
+                    } catch (_: Throwable) {}
+                }
+                if (window.decorView.isAttachedToWindow) {
+                    try {
+                        windowManager.updateViewLayout(window.decorView, window.attributes)
+                    } catch (_: Throwable) {}
                 }
             }
 
@@ -234,6 +244,14 @@ class MainActivity : AppCompatActivity() {
                                 if (!viewModel.isColdStartCompleted) NavigationRoute.SPLASH else NavigationRoute.BROWSER
                             )
                         }
+                        val showSettingsRequested by viewModel.showSettings.collectAsState()
+                        LaunchedEffect(showSettingsRequested) {
+                            if (showSettingsRequested && currentRoute == NavigationRoute.BROWSER) {
+                                currentRoute = NavigationRoute.SETTINGS
+                            } else if (!showSettingsRequested && currentRoute == NavigationRoute.SETTINGS) {
+                                currentRoute = NavigationRoute.BROWSER
+                            }
+                        }
 
                         when (currentRoute) {
                             NavigationRoute.SPLASH -> {
@@ -258,7 +276,10 @@ class MainActivity : AppCompatActivity() {
                                             onFileChooser = { filePathCallback, fileChooserParams ->
                                                 handleWebViewFileChooser(filePathCallback, fileChooserParams)
                                             },
-                                            onNavigateToSettings = { currentRoute = NavigationRoute.SETTINGS },
+                                            onNavigateToSettings = {
+                                                viewModel.setSettingsVisible(true)
+                                                currentRoute = NavigationRoute.SETTINGS
+                                            },
                                             isSettingsOpen = isSettingsOpen
                                         )
                                     }
@@ -271,7 +292,10 @@ class MainActivity : AppCompatActivity() {
                                         ) {
                                             SettingsScreen(
                                                 viewModel = viewModel,
-                                                onBack = { currentRoute = NavigationRoute.BROWSER }
+                                                onBack = {
+                                                    viewModel.setSettingsVisible(false)
+                                                    currentRoute = NavigationRoute.BROWSER
+                                                }
                                             )
                                         }
                                     }
@@ -304,10 +328,17 @@ class MainActivity : AppCompatActivity() {
             viewModel.setAppPaused(true)
         } else {
             viewModel.setAppPaused(false)
+            val bgPlaybackOn = viewModel.backgroundPlaybackEnabled.value
             viewModel.webViewPool.values.forEach { wv ->
                 try {
                     wv.onResume()
                     wv.resumeTimers()
+                    if (bgPlaybackOn && !viewModel.isPipMode.value) {
+                        wv.evaluateJavascript(
+                            com.example.ui.components.buildBackgroundTransitionResumeScript(),
+                            null
+                        )
+                    }
                 } catch (_: Exception) {}
             }
             if (hasAudioTab) {
@@ -335,10 +366,17 @@ class MainActivity : AppCompatActivity() {
             viewModel.setAppPaused(true)
         } else {
             viewModel.setAppPaused(false)
+            val bgPlaybackOn = viewModel.backgroundPlaybackEnabled.value
             viewModel.webViewPool.values.forEach { wv ->
                 try {
                     wv.onResume()
                     wv.resumeTimers()
+                    if (bgPlaybackOn && !viewModel.isPipMode.value) {
+                        wv.evaluateJavascript(
+                            com.example.ui.components.buildBackgroundTransitionResumeScript(),
+                            null
+                        )
+                    }
                 } catch (_: Exception) {}
             }
             try {

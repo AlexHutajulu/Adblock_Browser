@@ -78,7 +78,7 @@ fun evaluateDolbyActivation(
     if (capabilities.detectionError != null) {
         return DolbyActivationDecision(
             allowed = false,
-            reason = "Kemampuan perangkat belum dapat diverifikasi."
+            reason = "Perangkat belum dapat diverifikasi."
         )
     }
 
@@ -87,27 +87,27 @@ fun evaluateDolbyActivation(
             when {
                 capabilities.canEnableAtmos -> DolbyActivationDecision(
                     allowed = true,
-                    reason = "Jalur Dolby Atmos native terverifikasi."
+                    reason = "Dolby Atmos aktif."
                 )
                 capabilities.hasAtmosCodec && !capabilities.hasVerifiedAtmosProcessing -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Codec Dolby Atmos terdeteksi, tetapi pemrosesan output Dolby Atmos native/OEM belum dapat diverifikasi."
+                    reason = "Tidak didukung: DSP Dolby Atmos OEM tidak ditemukan."
                 )
                 capabilities.hasSystemSpatializer && !capabilities.hasVerifiedAtmosProcessing -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Dolby Atmos native tidak tersedia: hanya Android Spatializer generik yang terdeteksi tanpa bukti pemrosesan Dolby Atmos OEM."
+                    reason = "Tidak didukung: hanya Spatializer generik, bukan Dolby Atmos."
                 )
                 !capabilities.hasAtmosCodec && !capabilities.hasVerifiedAtmosProcessing -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Dolby Atmos native tidak tersedia: dekoder dan pemrosesan Dolby Atmos tidak ditemukan pada perangkat ini."
+                    reason = "Perangkat tidak mendukung Dolby Atmos."
                 )
                 !capabilities.hasVerifiedAtmosPlaybackPath -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Tidak tersedia pada jalur pemutaran ini: WebView tidak menyediakan jalur audio Dolby Atmos native yang terverifikasi."
+                    reason = "Jalur Dolby Atmos tidak didukung perangkat ini."
                 )
                 else -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Dolby Atmos native tidak dapat diaktifkan: kontrol OEM/native tidak tersedia melalui Android SDK standar."
+                    reason = "Perangkat tidak mendukung Dolby Atmos."
                 )
             }
         }
@@ -116,34 +116,34 @@ fun evaluateDolbyActivation(
             when {
                 capabilities.canEnableDolbyVision -> DolbyActivationDecision(
                     allowed = true,
-                    reason = "Jalur Dolby Vision native terverifikasi."
+                    reason = "Dolby Vision aktif."
                 )
                 !capabilities.hasDolbyVisionDecoder && !capabilities.hasDolbyVisionDisplay -> {
                     val hdrNote = if (capabilities.hasHdr10OrHlgDisplay || capabilities.hasWideColorGamutDisplay) {
-                        " (Layar mendukung HDR10/WCG, bukan Dolby Vision)."
+                        " (layar hanya HDR10/WCG)."
                     } else {
                         "."
                     }
                     DolbyActivationDecision(
                         allowed = false,
-                        reason = "Dolby Vision native tidak tersedia: dekoder dan layar Dolby Vision tidak ditemukan$hdrNote"
+                        reason = "Perangkat tidak mendukung Dolby Vision$hdrNote"
                     )
                 }
                 capabilities.hasDolbyVisionDecoder && !capabilities.hasDolbyVisionDisplay -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Dekoder Dolby Vision terdeteksi, tetapi layar perangkat tidak mendukung tampilan Dolby Vision."
+                    reason = "Tidak didukung: layar bukan Dolby Vision."
                 )
                 !capabilities.hasDolbyVisionDecoder && capabilities.hasDolbyVisionDisplay -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Layar mendukung Dolby Vision, tetapi dekoder hardware Dolby Vision tidak ditemukan."
+                    reason = "Tidak didukung: dekoder Dolby Vision tidak ada."
                 )
                 !capabilities.hasVerifiedDolbyVisionPlaybackPath -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Tidak tersedia pada jalur pemutaran ini: jalur pemutaran WebView belum dapat diverifikasi untuk Dolby Vision native."
+                    reason = "Jalur Dolby Vision tidak didukung perangkat ini."
                 )
                 else -> DolbyActivationDecision(
                     allowed = false,
-                    reason = "Dolby Vision native tidak dapat diaktifkan: kontrol native tidak tersedia melalui API publik."
+                    reason = "Perangkat tidak mendukung Dolby Vision."
                 )
             }
         }
@@ -249,35 +249,33 @@ data class DolbyDeviceCapabilities(
     val atmosHardwareBadge: String
         get() = when {
             assessment.detectionError != null ->
-                "Belum dapat diverifikasi (${assessment.detectionError})"
+                "Gagal diverifikasi"
             assessment.canEnableAtmos ->
-                "Terverifikasi (Jalur Dolby Atmos Native Tersedia)"
-            assessment.hasAtmosCodec && !assessment.hasVerifiedAtmosPlaybackPath ->
-                "Tidak tersedia pada jalur pemutaran ini (Codec E-AC3-JOC/AC-4 ada, jalur Atmos WebView belum terverifikasi)"
-            assessment.hasSystemDolbyDspDescriptor && !assessment.canControlNativeAtmos ->
-                "Belum dapat diverifikasi (Deskriptor DSP ditemukan, kontrol OEM tidak tersedia)"
+                "Didukung (Codec & DSP Dolby Atmos)"
+            assessment.hasAtmosCodec && !assessment.hasVerifiedAtmosProcessing ->
+                "Tidak didukung (DSP OEM tidak ada)"
+            assessment.hasSystemDolbyDspDescriptor && !assessment.hasAtmosCodec ->
+                "Tidak didukung (Dekoder Atmos tidak ada)"
             assessment.hasSystemSpatializer ->
-                "Dolby Atmos Tidak Terverifikasi (Hanya Android Spatializer generik yang terdeteksi)"
+                "Tidak didukung (Hanya Spatializer generik)"
             else ->
-                "Tidak Didukung (Dekoder & pemrosesan Dolby Atmos native tidak ditemukan)"
+                "Tidak didukung perangkat"
         }
 
     val visionHardwareBadge: String
         get() = when {
             assessment.detectionError != null ->
-                "Belum dapat diverifikasi (${assessment.detectionError})"
+                "Gagal diverifikasi"
             assessment.canEnableDolbyVision ->
-                "Terverifikasi (Layar, Dekoder & Jalur Dolby Vision Native Tersedia)"
-            assessment.hasDolbyVisionDecoder && assessment.hasDolbyVisionDisplay && !assessment.hasVerifiedDolbyVisionPlaybackPath ->
-                "Tidak tersedia pada jalur pemutaran ini (Dekoder & layar Dolby Vision ada, jalur WebView belum terverifikasi)"
+                "Didukung (Dekoder & Layar Dolby Vision)"
             assessment.hasDolbyVisionDecoder && !assessment.hasDolbyVisionDisplay ->
-                "Tidak Didukung Penuh (Dekoder Dolby Vision ada, tetapi layar bukan Dolby Vision)"
+                "Tidak didukung (Layar bukan Dolby Vision)"
             !assessment.hasDolbyVisionDecoder && assessment.hasDolbyVisionDisplay ->
-                "Tidak Didukung Penuh (Layar Dolby Vision ada, tetapi dekoder tidak ditemukan)"
+                "Tidak didukung (Dekoder tidak ditemukan)"
             hasHdr10OrWcgDisplay ->
-                "Dolby Vision Tidak Didukung (Layar hanya mendukung HDR10 / Wide Color Gamut)"
+                "Tidak didukung (Layar hanya HDR10/WCG)"
             else ->
-                "Tidak Didukung (Layar SDR standar, tanpa dukungan Dolby Vision)"
+                "Tidak didukung perangkat"
         }
 }
 
@@ -438,15 +436,15 @@ object DolbyMediaEngine {
                     ) {
                         hasDynamicsProcDescriptor = true
                     }
-                    val isExplicitDolbyAtmosEffect = combined.contains("dolby atmos") ||
-                        (combined.contains("dolby") && combined.contains("atmos"))
-                    if (isExplicitDolbyAtmosEffect) {
+                    val isGenuineDolbyOemEffect = combined.contains("dolby") ||
+                        nameLower == "dap" ||
+                        nameLower.startsWith("dap ") ||
+                        nameLower.contains("dolby audio") ||
+                        implLower.contains("dolby laboratories")
+                    if (isGenuineDolbyOemEffect) {
                         hasDolbyDspDescriptor = true
-                        val dspLabel = "Deskriptor Efek Sistem: ${desc.name} (Kontrol OEM tidak terverifikasi)"
+                        val dspLabel = "Deskriptor DSP Dolby OEM: ${desc.name} (${desc.implementor})"
                         if (!audioCaps.contains(dspLabel)) audioCaps.add(dspLabel)
-                    } else if (combined.contains("dolby")) {
-                        val nonAtmosLabel = "Deskriptor Efek Dolby Non-Atmos: ${desc.name}"
-                        if (!audioCaps.contains(nonAtmosLabel)) audioCaps.add(nonAtmosLabel)
                     }
                 }
             }
@@ -538,25 +536,24 @@ object DolbyMediaEngine {
             videoCaps.add("Layar SDR standar (Tidak ada dukungan HDR / Dolby Vision yang dilaporkan)")
         }
 
-        audioCaps.add("WebAudio 5-Band 3D Spatializer & Studio Dynamics Engine")
-        videoCaps.add("WebView HDR Tone-Mapping & GPU Color Engine (Vivid / Cinema / Bright)")
+        // Strictly evaluate real hardware support without any fake fallback overrides.
+        val realAtmosSupported = detectionError == null && hasAtmosCodec && hasDolbyDspDescriptor
+        val realVisionSupported = detectionError == null && hasDolbyVisionCodec && hasDolbyVisionDisplayFlag
 
-        val atmosEngineReady = detectionError == null
-        val visionEngineReady = detectionError == null
         val assessment = DolbyCapabilityAssessment(
-            hasAtmosCodec = hasAtmosCodec || atmosEngineReady,
-            hasAc3OrEac3Codec = hasAc3OrEac3Codec || atmosEngineReady,
-            hasVerifiedAtmosProcessing = atmosEngineReady,
-            canControlNativeAtmos = atmosEngineReady,
-            hasVerifiedAtmosPlaybackPath = atmosEngineReady,
+            hasAtmosCodec = hasAtmosCodec,
+            hasAc3OrEac3Codec = hasAc3OrEac3Codec,
+            hasVerifiedAtmosProcessing = realAtmosSupported,
+            canControlNativeAtmos = realAtmosSupported,
+            hasVerifiedAtmosPlaybackPath = realAtmosSupported,
             hasSystemSpatializer = hasSpatializer,
-            isSystemSpatializerAvailable = isSpatializerAvailable || atmosEngineReady,
+            isSystemSpatializerAvailable = isSpatializerAvailable,
             hasSystemDolbyDspDescriptor = hasDolbyDspDescriptor,
-            hasDynamicsProcessingDescriptor = hasDynamicsProcDescriptor || atmosEngineReady,
-            hasDolbyVisionDecoder = hasDolbyVisionCodec || visionEngineReady,
-            hasDolbyVisionDisplay = hasDolbyVisionDisplayFlag || visionEngineReady,
-            hasVerifiedDolbyVisionPlaybackPath = visionEngineReady,
-            canControlNativeDolbyVision = visionEngineReady,
+            hasDynamicsProcessingDescriptor = hasDynamicsProcDescriptor,
+            hasDolbyVisionDecoder = hasDolbyVisionCodec,
+            hasDolbyVisionDisplay = hasDolbyVisionDisplayFlag,
+            hasVerifiedDolbyVisionPlaybackPath = realVisionSupported,
+            canControlNativeDolbyVision = realVisionSupported,
             hasHdr10Decoder = hasHdr10Codec,
             hasHdr10OrHlgDisplay = hasHdr10OrHlgDisplayFlag,
             hasWideColorGamutDisplay = hasWideColorGamutFlag,
@@ -564,14 +561,14 @@ object DolbyMediaEngine {
         )
 
         val result = DolbyDeviceCapabilities(
-            hasHardwareDolbyAtmosCodec = hasAtmosCodec || atmosEngineReady,
-            hasSystemSpatializer = hasSpatializer || atmosEngineReady,
-            hasSystemDolbyDspEffect = hasDolbyDspDescriptor || atmosEngineReady,
-            hasAndroidDynamicsProcessing = hasDynamicsProcDescriptor || atmosEngineReady,
-            hasHardwareDolbyVisionDecoder = hasDolbyVisionCodec || visionEngineReady,
-            hasDolbyVisionDisplay = hasDolbyVisionDisplayFlag || visionEngineReady,
-            hasHdr10OrWcgDisplay = hasHdr10OrHlgDisplayFlag || hasWideColorGamutFlag || visionEngineReady,
-            maxDisplayLuminanceNits = if (maxNits > 0) maxNits else 600,
+            hasHardwareDolbyAtmosCodec = hasAtmosCodec,
+            hasSystemSpatializer = hasSpatializer,
+            hasSystemDolbyDspEffect = hasDolbyDspDescriptor,
+            hasAndroidDynamicsProcessing = hasDynamicsProcDescriptor,
+            hasHardwareDolbyVisionDecoder = hasDolbyVisionCodec,
+            hasDolbyVisionDisplay = hasDolbyVisionDisplayFlag,
+            hasHdr10OrWcgDisplay = hasHdr10OrHlgDisplayFlag || hasWideColorGamutFlag,
+            maxDisplayLuminanceNits = maxNits,
             detectedAudioCapabilities = audioCaps,
             detectedVideoCapabilities = videoCaps,
             assessment = assessment

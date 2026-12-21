@@ -82,7 +82,8 @@ fun HomeScreen(
     onNavigate: (String) -> Unit,
     onSearchSubmit: (String) -> Unit,
     onFocusOmnibox: (() -> Unit)? = null,
-    onOpenShield: (() -> Unit)? = null
+    onOpenShield: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -197,9 +198,15 @@ fun HomeScreen(
                     IconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.setSettingsVisible(true)
+                            if (onOpenSettings != null) {
+                                onOpenSettings()
+                            } else {
+                                viewModel.setSettingsVisible(true)
+                            }
                         },
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("home_settings_button")
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Settings,
@@ -393,7 +400,7 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             // ── Single Quiet AdShield Status Strip ───────────────────────────
-            val openShieldAction: () -> Unit = onOpenShield ?: { viewModel.setSettingsVisible(true) }
+            val openShieldAction: () -> Unit = onOpenShield ?: onOpenSettings ?: { viewModel.setSettingsVisible(true) }
             val adBlockModeLabel = when (adBlockMode) {
                 AdBlockMode.OFF -> stringResource(R.string.adblock_off)
                 AdBlockMode.BALANCED -> stringResource(R.string.adblock_balanced)

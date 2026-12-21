@@ -20,9 +20,11 @@ import com.example.manager.PermissionManager
 import com.example.manager.PermissionState
 import com.example.manager.SitePermissionType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -306,6 +308,82 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _customAbpRules = MutableStateFlow(settings.getCustomAbpRules())
     val customAbpRules = _customAbpRules.asStateFlow()
+
+    private val _blacklistedLinks = MutableStateFlow(settings.getManualBlacklistedLinks())
+    val blacklistedLinks = _blacklistedLinks.asStateFlow()
+
+    @Volatile
+    private var compiledBlacklistRules: List<com.example.manager.LinkBlacklistRule> =
+        com.example.manager.LinkBlacklistMatcher.compileAll(_blacklistedLinks.value)
+
+    private val _showLinkBlacklistDialog = MutableStateFlow(false)
+    val showLinkBlacklistDialog = _showLinkBlacklistDialog.asStateFlow()
+
+    private val _blockedLinkEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val blockedLinkEvent = _blockedLinkEvent.asSharedFlow()
+
+    fun setLinkBlacklistDialogVisible(visible: Boolean) {
+        _showLinkBlacklistDialog.value = visible
+    }
+
+    fun isUrlBlacklisted(url: String?): Boolean {
+        return com.example.manager.LinkBlacklistMatcher.isBlocked(url, compiledBlacklistRules)
+    }
+
+    fun findMatchingBlacklistRule(url: String?): String? {
+        return com.example.manager.LinkBlacklistMatcher.findMatchingRule(url, compiledBlacklistRules)?.rawRule
+    }
+
+    fun addBlacklistedLink(
+        rawInput: String,
+        blockWholeDomain: Boolean = false
+    ): com.example.manager.LinkBlacklistAddResult {
+        val current = _blacklistedLinks.value
+        if (current.size >= SettingsManager.MAX_MANUAL_BLACKLIST_LINKS) {
+            return com.example.manager.LinkBlacklistAddResult.Rejected(
+                com.example.manager.LinkBlacklistValidationError.LIMIT_REACHED
+            )
+        }
+        val normalizedResult = com.example.manager.LinkBlacklistMatcher.normalizeEntry(
+            rawInput = rawInput,
+            blockWholeDomain = blockWholeDomain
+        )
+        val normalized = normalizedResult.getOrElse { err ->
+            val reason = (err as? com.example.manager.LinkBlacklistMatcher.ValidationException)?.error
+                ?: com.example.manager.LinkBlacklistValidationError.INVALID_URL
+            return com.example.manager.LinkBlacklistAddResult.Rejected(reason)
+        }
+        if (current.any { it.equals(normalized, ignoreCase = true) }) {
+            return com.example.manager.LinkBlacklistAddResult.Rejected(
+                com.example.manager.LinkBlacklistValidationError.DUPLICATE
+            )
+        }
+        val updated = listOf(normalized) + current
+        settings.saveManualBlacklistedLinks(updated)
+        val saved = settings.getManualBlacklistedLinks()
+        compiledBlacklistRules = com.example.manager.LinkBlacklistMatcher.compileAll(saved)
+        _blacklistedLinks.value = saved
+        return com.example.manager.LinkBlacklistAddResult.Added(normalized)
+    }
+
+    fun removeBlacklistedLink(entry: String) {
+        val updated = _blacklistedLinks.value.filterNot { it == entry }
+        settings.saveManualBlacklistedLinks(updated)
+        val saved = settings.getManualBlacklistedLinks()
+        compiledBlacklistRules = com.example.manager.LinkBlacklistMatcher.compileAll(saved)
+        _blacklistedLinks.value = saved
+    }
+
+    fun clearAllBlacklistedLinks() {
+        settings.clearManualBlacklistedLinks()
+        compiledBlacklistRules = emptyList()
+        _blacklistedLinks.value = emptyList()
+    }
+
+    fun reportManualBlacklistBlocked(url: String) {
+        incrementBlockedStats(url, "Blacklist")
+        _blockedLinkEvent.tryEmit(url)
+    }
 
     private val _readingListItems = MutableStateFlow(
         com.example.manager.PageExportManager.loadReadingList(application)
@@ -967,6 +1045,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             com.example.manager.SecurityGuardEngine.upgradeUrlIfHttpsOnly(parsedUrl, _httpsOnlyMode.value)
         }
 
+        if (isUrlBlacklisted(finalUrl)) {
+            Log.w(TAG, "Blocked navigation to manually blacklisted URL: $finalUrl")
+            reportManualBlacklistBlocked(finalUrl)
+            return
+        }
+
         val threat = com.example.manager.SecurityGuardEngine.inspectUrlThreat(
             url = finalUrl,
             httpsOnlyEnabled = _httpsOnlyMode.value,
@@ -1056,6 +1140,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else {
             Log.w(TAG, "Rejected unsafe scheme in addNewTab: $rawTrimmed")
             ""
+        }
+
+        if (safeInitialUrl.isNotEmpty() && isUrlBlacklisted(safeInitialUrl)) {
+            Log.w(TAG, "Blocked new tab to manually blacklisted URL: $safeInitialUrl")
+            reportManualBlacklistBlocked(safeInitialUrl)
+            return
         }
 
         if (safeInitialUrl.isNotEmpty() && com.example.manager.SecurityGuardEngine.isOnlineGamblingUrl(safeInitialUrl)) {

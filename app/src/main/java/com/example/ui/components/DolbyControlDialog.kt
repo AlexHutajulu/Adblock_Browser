@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
@@ -75,7 +76,9 @@ fun DolbyControlDialog(
 
     val dolbyTabs by viewModel.tabs.collectAsState()
     val dolbyAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val dolbySecurePolicy = if (dolbyTabs.any { it.isPrivate } && !dolbyAllowCapture) {
+    val dolbySecurePolicy = if (dolbyAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+    } else if (dolbyTabs.any { it.isPrivate }) {
         androidx.compose.ui.window.SecureFlagPolicy.SecureOn
     } else {
         androidx.compose.ui.window.SecureFlagPolicy.Inherit
@@ -85,22 +88,30 @@ fun DolbyControlDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             securePolicy = dolbySecurePolicy
         )
     ) {
-        Surface(
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 560.dp)
-                .heightIn(max = 680.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-            ),
-            shadowElevation = 6.dp
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(14.dp),
+            contentAlignment = Alignment.Center
         ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .heightIn(max = maxHeight),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                ),
+                shadowElevation = 6.dp
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -135,11 +146,15 @@ fun DolbyControlDialog(
                             Text(
                                 text = when {
                                     isAnyVerifiedActive ->
-                                        "Jalur Dolby Native Terverifikasi Aktif"
+                                        "Dolby aktif"
                                     !capabilities.canEnableAtmos && !capabilities.canEnableDolbyVision ->
-                                        "Fitur Native Tidak Tersedia pada Perangkat / Jalur Pemutaran Ini"
+                                        "Perangkat tidak mendukung Dolby"
+                                    capabilities.canEnableAtmos && !capabilities.canEnableDolbyVision ->
+                                        "Hanya mendukung Dolby Atmos"
+                                    !capabilities.canEnableAtmos && capabilities.canEnableDolbyVision ->
+                                        "Hanya mendukung Dolby Vision"
                                     else ->
-                                        "Pemrosesan Dolby Native Nonaktif"
+                                        "Mendukung Atmos & Vision (Nonaktif)"
                                 },
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -213,6 +228,7 @@ fun DolbyControlDialog(
                 )
             }
         }
+        }
     }
 }
 
@@ -283,12 +299,12 @@ fun DolbyHardwareDetectorCard(
                 )
                 Column {
                     Text(
-                        text = "Detektor Hardware Perangkat",
+                        text = "Detektor Hardware",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Pemeriksaan dekoder MediaCodec, DSP, & Layar HDR",
+                        text = "Cek MediaCodec, DSP, & Layar HDR",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -330,19 +346,19 @@ fun DolbyHardwareDetectorCard(
         }
 
         HardwareStatusBadgeRow(
-            title = "Status Perangkat Dolby Atmos",
+            title = "Dolby Atmos",
             badgeText = capabilities.atmosHardwareBadge,
             isNativeSupported = capabilities.isNativeAtmosSupported
         )
 
         HardwareStatusBadgeRow(
-            title = "Status Perangkat Dolby Vision / HDR",
+            title = "Dolby Vision",
             badgeText = capabilities.visionHardwareBadge,
             isNativeSupported = capabilities.isNativeVisionSupported
         )
 
         Text(
-            text = if (showDetails) "Sembunyikan Rincian Codec & Layar ▲" else "Lihat Rincian Codec & Layar (${capabilities.detectedAudioCapabilities.size + capabilities.detectedVideoCapabilities.size} modul) ▼",
+            text = if (showDetails) "Sembunyikan rincian" else "Lihat rincian (${capabilities.detectedAudioCapabilities.size + capabilities.detectedVideoCapabilities.size} modul)",
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier
@@ -398,7 +414,7 @@ private fun HardwareStatusBadgeRow(
     badgeText: String,
     isNativeSupported: Boolean
 ) {
-    val badgeColor = if (isNativeSupported) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+    val badgeColor = if (isNativeSupported) Color(0xFF10B981) else MaterialTheme.colorScheme.error
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -410,7 +426,7 @@ private fun HardwareStatusBadgeRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(
-            imageVector = if (isNativeSupported) Icons.Default.CheckCircle else Icons.Outlined.AutoAwesome,
+            imageVector = if (isNativeSupported) Icons.Default.CheckCircle else Icons.Default.Cancel,
             contentDescription = null,
             tint = badgeColor,
             modifier = Modifier.size(18.dp)
@@ -473,14 +489,14 @@ fun DolbyAtmosControlCard(
                 )
                 Column {
                     Text(
-                        text = "Dolby Atmos (Native)",
+                        text = "Dolby Atmos",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = if (canEnable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
                     Text(
                         text = when {
                             effectiveEnabled -> "Aktif • ${selectedProfile.title}"
-                            canEnable -> "Tersedia • Nonaktif (Klik untuk mengaktifkan)"
+                            canEnable -> "Nonaktif"
                             else -> disabledReason
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
@@ -592,14 +608,14 @@ fun DolbyVisionControlCard(
                 )
                 Column {
                     Text(
-                        text = "Dolby Vision (Native)",
+                        text = "Dolby Vision",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = if (canEnable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
                     Text(
                         text = when {
                             effectiveEnabled -> "Aktif • ${selectedMode.title}"
-                            canEnable -> "Tersedia • Nonaktif (Klik untuk mengaktifkan)"
+                            canEnable -> "Nonaktif"
                             else -> disabledReason
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),

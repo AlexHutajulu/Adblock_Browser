@@ -1047,7 +1047,7 @@ object SecurityGuardEngine {
                                 window.AlexBrowserNative.onWebRtcBlocked(window.location.href);
                             }
                         } catch (e) {}
-                        throw new DOMException('WebRTC connection blocked by AlexBrowser Strict Privacy Mode.', 'NotAllowedError');
+                        throw new DOMException('WebRTC connection blocked by AdBlock Browser Strict Privacy Mode.', 'NotAllowedError');
                     };
                     try {
                         Object.defineProperty(window, 'RTCPeerConnection', { value: blockedCtor, writable: false, configurable: false });

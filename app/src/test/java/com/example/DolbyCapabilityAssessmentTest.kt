@@ -269,13 +269,28 @@ class DolbyCapabilityAssessmentTest {
     }
 
     @Test
-    fun scenario13_realDetectionInTestEnvironment_doesNotMakeFalseHardwareCompositorClaims() {
-        val detected = DolbyMediaEngine.detectDeviceCapabilities(application)
+    fun scenario13_realDetectionInTestEnvironment_doesNotFakeUnsupportedHardware() {
+        val detected = DolbyMediaEngine.detectDeviceCapabilities(application, forceRefresh = true)
         assertFalse(
             "Video capabilities must not claim an unverified hardware compositor",
             detected.detectedVideoCapabilities.any {
-                it.contains("Dolby Vision PQ Tone-Mapping Hardware Compositor")
+                it.contains("Dolby Vision PQ Tone-Mapping Hardware Compositor") ||
+                    it.contains("WebView HDR Tone-Mapping")
             }
+        )
+        assertFalse(
+            "Audio capabilities must not inject fake WebAudio fallback as native Dolby Atmos",
+            detected.detectedAudioCapabilities.any {
+                it.contains("WebAudio 5-Band 3D Spatializer")
+            }
+        )
+        assertFalse(
+            "Unsupported Robolectric environment must NOT fake Dolby Atmos support",
+            detected.canEnableAtmos
+        )
+        assertFalse(
+            "Unsupported Robolectric environment must NOT fake Dolby Vision support",
+            detected.canEnableDolbyVision
         )
         assertEquals(detected.assessment.canEnableAtmos, detected.isNativeAtmosSupported)
         assertEquals(detected.assessment.canEnableDolbyVision, detected.isNativeVisionSupported)

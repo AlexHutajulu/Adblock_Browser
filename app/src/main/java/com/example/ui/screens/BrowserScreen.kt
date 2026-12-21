@@ -264,7 +264,14 @@ fun BrowserScreen(
     }
 
     val anyAudioPlaying = remember(tabs) { tabs.any { it.isPlayingAudio } }
+    var previousActiveTabId by remember { mutableStateOf(activeTabId) }
+    var previousAppPaused by remember { mutableStateOf(isAppPaused) }
     LaunchedEffect(activeTabId, isAppPaused, backgroundPlaybackEnabled, anyAudioPlaying) {
+        val switchedAwayFromTabId = if (previousActiveTabId != activeTabId) previousActiveTabId else null
+        val transitionedToAppBackground = !previousAppPaused && isAppPaused
+        previousActiveTabId = activeTabId
+        previousAppPaused = isAppPaused
+
         val snapshot = synchronized(webViewPool) { webViewPool.entries.toList() }
         snapshot.forEach { (id, wv) ->
             val tabObj = tabs.find { it.id == id }
@@ -275,9 +282,11 @@ fun BrowserScreen(
                 try {
                     wv.onResume()
                     wv.resumeTimers()
-                    if (id != activeTabId || isAppPaused) {
+                    val isTransitioningToBg = id == switchedAwayFromTabId ||
+                        (transitionedToAppBackground && id == activeTabId)
+                    if (backgroundPlaybackEnabled && isTransitioningToBg) {
                         wv.evaluateJavascript(
-                            "(function(){try{document.querySelectorAll('video,audio').forEach(function(v){if(v.__alexKeepPlaying&&v.paused&&!v.ended){var p=v.play();if(p&&p.catch)p.catch(function(){});}});}catch(e){}})();",
+                            com.example.ui.components.buildBackgroundTransitionResumeScript(),
                             null
                         )
                     }
@@ -313,6 +322,16 @@ fun BrowserScreen(
     LaunchedEffect(activeTab.url, isAddressBarFocused) {
         if (!isAddressBarFocused) {
             addressInput = activeTab.url
+        }
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.blockedLinkEvent.collect { blockedUrl ->
+            val matched = viewModel.findMatchingBlacklistRule(blockedUrl) ?: blockedUrl.take(80)
+            Toast.makeText(
+                context,
+                context.getString(R.string.blacklist_blocked_toast, matched),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
     val addressBarFocusRequester = remember { FocusRequester() }
@@ -358,7 +377,9 @@ fun BrowserScreen(
 
     pendingPermissionRequest?.let { request ->
         val isIncognitoReq = request.isIncognito || activeTab.isPrivate
-        val permDialogSecurePolicy = if ((isIncognitoReq || tabs.any { it.isPrivate }) && !allowScreenRecordingGlobal) {
+        val permDialogSecurePolicy = if (allowScreenRecordingGlobal) {
+            androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+        } else if (isIncognitoReq || tabs.any { it.isPrivate }) {
             androidx.compose.ui.window.SecureFlagPolicy.SecureOn
         } else {
             androidx.compose.ui.window.SecureFlagPolicy.Inherit
@@ -866,7 +887,8 @@ fun BrowserScreen(
                                             onFocusOmnibox = {
                                                 try { addressBarFocusRequester.requestFocus() } catch (_: Exception) {}
                                             },
-                                            onOpenShield = { showShieldDialog = true }
+                                            onOpenShield = { showShieldDialog = true },
+                                            onOpenSettings = onNavigateToSettings
                                         )
                                     }
                                 }
@@ -988,6 +1010,28 @@ fun BrowserScreen(
                 viewModel = viewModel,
                 activeTab = activeTab,
                 onDismiss = { showShieldDialog = false }
+            )
+        }
+
+        val showLinkBlacklistDialog by viewModel.showLinkBlacklistDialog.collectAsState()
+        val blacklistedLinks by viewModel.blacklistedLinks.collectAsState()
+        if (showLinkBlacklistDialog) {
+            val blacklistSecurePolicy = if (allowScreenRecordingGlobal) {
+                androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+            } else if (activeTab.isPrivate || tabs.any { it.isPrivate }) {
+                androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+            } else {
+                androidx.compose.ui.window.SecureFlagPolicy.Inherit
+            }
+            LinkBlacklistDialog(
+                blacklistedLinks = blacklistedLinks,
+                onAddBlacklistedLink = { input, wholeDomain ->
+                    viewModel.addBlacklistedLink(input, wholeDomain)
+                },
+                onRemoveBlacklistedLink = { viewModel.removeBlacklistedLink(it) },
+                onClearAllBlacklistedLinks = { viewModel.clearAllBlacklistedLinks() },
+                securePolicy = blacklistSecurePolicy,
+                onDismiss = { viewModel.setLinkBlacklistDialogVisible(false) }
             )
         }
 
@@ -2192,6 +2236,27 @@ fun TabletOrMobileToolbar(
                             }
                         )
 
+                        val menuBlacklistedLinks by viewModel.blacklistedLinks.collectAsState()
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(stringResource(R.string.menu_link_blacklist))
+                                    if (menuBlacklistedLinks.isNotEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.menu_link_blacklist_sub, menuBlacklistedLinks.size),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Outlined.LinkOff, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                viewModel.setLinkBlacklistDialogVisible(true)
+                            }
+                        )
+
                         val currentOrientation by viewModel.screenOrientationMode.collectAsState()
 
                         DropdownMenuItem(
@@ -3129,7 +3194,9 @@ fun MobileTabsDialog(
         onDismissRequest = { viewModel.setTabsDialogVisible(false) },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            securePolicy = if ((showIncognitoTabs || incognitoCount > 0) && !allowScreenRecording) {
+            securePolicy = if (allowScreenRecording) {
+                androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+            } else if (showIncognitoTabs || incognitoCount > 0) {
                 androidx.compose.ui.window.SecureFlagPolicy.SecureOn
             } else {
                 androidx.compose.ui.window.SecureFlagPolicy.Inherit
@@ -3617,7 +3684,7 @@ fun MobileTabsDialog(
                                                 )
                                                 Spacer(modifier = Modifier.height(2.dp))
                                                 Text(
-                                                    text = if (tab.url.isBlank() || tab.url == "about:blank") "alex://newtab" else tab.url,
+                                                    text = if (tab.url.isBlank() || tab.url == "about:blank") "about:newtab" else tab.url,
                                                     style = MonoUrlTextStyle.copy(fontSize = 10.5.sp),
                                                     color = textSecondary,
                                                     maxLines = 1,
@@ -3729,7 +3796,9 @@ fun MobileBookmarksDialog(
 
     val bookmarksTabs by viewModel.tabs.collectAsState()
     val bookmarksAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val bookmarksSecurePolicy = if (bookmarksTabs.any { it.isPrivate } && !bookmarksAllowCapture) {
+    val bookmarksSecurePolicy = if (bookmarksAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+    } else if (bookmarksTabs.any { it.isPrivate }) {
         androidx.compose.ui.window.SecureFlagPolicy.SecureOn
     } else {
         androidx.compose.ui.window.SecureFlagPolicy.Inherit
@@ -3918,7 +3987,9 @@ fun MobileHistoryDialog(
 
     val historyTabs by viewModel.tabs.collectAsState()
     val historyAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val historySecurePolicy = if (historyTabs.any { it.isPrivate } && !historyAllowCapture) {
+    val historySecurePolicy = if (historyAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+    } else if (historyTabs.any { it.isPrivate }) {
         androidx.compose.ui.window.SecureFlagPolicy.SecureOn
     } else {
         androidx.compose.ui.window.SecureFlagPolicy.Inherit
@@ -4443,7 +4514,8 @@ fun DesktopBrowserLayout(
                                     onFocusOmnibox = {
                                         try { addressBarFocusRequester.requestFocus() } catch (_: Exception) {}
                                     },
-                                    onOpenShield = onShowShield
+                                    onOpenShield = onShowShield,
+                                    onOpenSettings = onNavigateToSettings
                                 )
                             }
                         }
@@ -6016,6 +6088,7 @@ fun WebGuardShieldDialog(
 ) {
     val context = LocalContext.current
     val adBlockDisabledDomains by viewModel.adBlockDisabledDomains.collectAsState()
+    val blacklistedLinks by viewModel.blacklistedLinks.collectAsState()
     val liveShieldLogs by com.yourbrowser.adblock.AlexShieldV5LogStore.logs.collectAsState()
 
     val currentUrl = activeTab.url
@@ -6045,7 +6118,9 @@ fun WebGuardShieldDialog(
     val popupCount = blockedLogs.count { it.type == "Popup" }
     val shieldTabs by viewModel.tabs.collectAsState()
     val shieldAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val shieldSecurePolicy = if ((activeTab.isPrivate || shieldTabs.any { it.isPrivate }) && !shieldAllowCapture) {
+    val shieldSecurePolicy = if (shieldAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+    } else if (activeTab.isPrivate || shieldTabs.any { it.isPrivate }) {
         androidx.compose.ui.window.SecureFlagPolicy.SecureOn
     } else {
         androidx.compose.ui.window.SecureFlagPolicy.Inherit
@@ -6372,6 +6447,67 @@ fun WebGuardShieldDialog(
                         }
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                onDismiss()
+                                viewModel.setLinkBlacklistDialogVisible(true)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.blacklist_open_manager, blacklistedLinks.size),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (host.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    when (val res = viewModel.addBlacklistedLink(host, blockWholeDomain = true)) {
+                                        is com.example.manager.LinkBlacklistAddResult.Added -> {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.blacklist_added_toast, res.normalizedRule),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            onDismiss()
+                                            if (activeTab.canGoBack) {
+                                                viewModel.goBack()
+                                            } else {
+                                                viewModel.goHome()
+                                            }
+                                        }
+                                        is com.example.manager.LinkBlacklistAddResult.Rejected -> {
+                                            val errMsg = when (res.error) {
+                                                com.example.manager.LinkBlacklistValidationError.DUPLICATE ->
+                                                    context.getString(R.string.blacklist_err_duplicate)
+                                                com.example.manager.LinkBlacklistValidationError.LIMIT_REACHED ->
+                                                    context.getString(R.string.blacklist_err_limit)
+                                                else -> context.getString(R.string.blacklist_err_invalid)
+                                            }
+                                            Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.blacklist_block_current_site),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
                     if (host.isNotEmpty()) {
                         OutlinedButton(
                             onClick = {
@@ -6540,7 +6676,9 @@ fun SecurityDashboardDialog(
     val tabs by viewModel?.tabs?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
     val currentTab = tabs.find { it.id == activeTabId }
     val dashAllowCapture by viewModel?.allowScreenRecording?.collectAsState() ?: remember { mutableStateOf(false) }
-    val dashSecurePolicy = if ((currentTab?.isPrivate == true || tabs.any { it.isPrivate }) && !dashAllowCapture) {
+    val dashSecurePolicy = if (dashAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+    } else if (currentTab?.isPrivate == true || tabs.any { it.isPrivate }) {
         androidx.compose.ui.window.SecureFlagPolicy.SecureOn
     } else {
         androidx.compose.ui.window.SecureFlagPolicy.Inherit

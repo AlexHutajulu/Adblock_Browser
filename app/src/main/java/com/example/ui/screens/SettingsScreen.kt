@@ -50,6 +50,7 @@ import com.example.manager.PrivacyShieldMode
 import com.example.ui.components.AdShieldRulesDialog
 import com.example.ui.components.DeveloperAiAttributionSection
 import com.example.ui.components.DohProviderDialog
+import com.example.ui.components.LinkBlacklistDialog
 import com.example.ui.components.SettingsDivider
 import com.example.ui.components.SettingsNavRow
 import com.example.ui.components.SettingsSection
@@ -89,6 +90,7 @@ fun SettingsScreen(
     val adBlockDisabledDomains by viewModel.adBlockDisabledDomains.collectAsState()
     val allCustomZapperRules by viewModel.allCustomZapperRules.collectAsState()
     val customAbpRules by viewModel.customAbpRules.collectAsState()
+    val blacklistedLinks by viewModel.blacklistedLinks.collectAsState()
     val currentTheme by viewModel.appTheme.collectAsState()
     val currentAccentPreset by viewModel.accentPreset.collectAsState()
     val dynamicColorEnabled by viewModel.dynamicColorEnabled.collectAsState()
@@ -133,6 +135,7 @@ fun SettingsScreen(
     var showAdBlockModeDialog by remember { mutableStateOf(false) }
     var showDohProviderDialog by remember { mutableStateOf(false) }
     var showAdShieldRulesDialog by remember { mutableStateOf(false) }
+    var showLinkBlacklistDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showSearchEngineDialog by remember { mutableStateOf(false) }
     var showDownloadThreadsDialog by remember { mutableStateOf(false) }
@@ -211,12 +214,13 @@ fun SettingsScreen(
     if (showBackupExportDialog) {
         com.example.ui.components.QuantumBackupExportDialog(
             savedPasswordsCount = savedPasswords.size,
+            allowScreenRecording = allowScreenRecording,
             onConfirm = { passChars, includePw ->
                 showBackupExportDialog = false
                 val startSafCreate = {
                     pendingBackupExportPassphrase = passChars
                     pendingBackupIncludePasswords = includePw
-                    exportBackupLauncher.launch("alex_browser_backup.alexvault")
+                    exportBackupLauncher.launch("adblock_browser_backup.pqvault")
                 }
                 if (includePw && vaultBiometricLockEnabled) {
                     val availability = com.example.manager.BiometricLockManager.checkAvailability(context)
@@ -252,6 +256,7 @@ fun SettingsScreen(
 
     pendingBackupImportUri?.let { importUri ->
         com.example.ui.components.QuantumBackupImportDialog(
+            allowScreenRecording = allowScreenRecording,
             onConfirm = { passChars ->
                 pendingBackupImportUri = null
                 viewModel.importEncryptedBackupFromUri(importUri, passChars) { result ->
@@ -376,11 +381,35 @@ fun SettingsScreen(
         )
     }
 
+    if (showLinkBlacklistDialog) {
+        val blacklistSecurePolicy = if (allowScreenRecording) {
+            androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+        } else {
+            androidx.compose.ui.window.SecureFlagPolicy.Inherit
+        }
+        LinkBlacklistDialog(
+            blacklistedLinks = blacklistedLinks,
+            onAddBlacklistedLink = { input, wholeDomain ->
+                viewModel.addBlacklistedLink(input, wholeDomain)
+            },
+            onRemoveBlacklistedLink = { viewModel.removeBlacklistedLink(it) },
+            onClearAllBlacklistedLinks = { viewModel.clearAllBlacklistedLinks() },
+            securePolicy = blacklistSecurePolicy,
+            onDismiss = { showLinkBlacklistDialog = false }
+        )
+    }
+
     if (showAdShieldRulesDialog) {
         AdShieldRulesDialog(
             whitelistedDomains = adBlockDisabledDomains,
             zapperRulesByDomain = allCustomZapperRules,
             customAbpRules = customAbpRules,
+            blacklistedLinks = blacklistedLinks,
+            onAddBlacklistedLink = { input, wholeDomain ->
+                viewModel.addBlacklistedLink(input, wholeDomain)
+            },
+            onRemoveBlacklistedLink = { viewModel.removeBlacklistedLink(it) },
+            onClearAllBlacklistedLinks = { viewModel.clearAllBlacklistedLinks() },
             onAddWhitelistDomain = { viewModel.addWhitelistedDomain(it) },
             onRemoveWhitelistDomain = { viewModel.removeWhitelistedDomain(it) },
             onClearAllWhitelist = { viewModel.clearAllAdBlockExceptions() },
@@ -552,6 +581,14 @@ fun SettingsScreen(
                 value = dohProviderDisplayName(dohProvider),
                 icon = Icons.Outlined.AdminPanelSettings,
                 onClick = { showDohProviderDialog = true }
+            )
+            SettingsDivider()
+            SettingsNavRow(
+                title = stringResource(R.string.pref_blacklist_title),
+                subtitle = stringResource(R.string.pref_blacklist_summary),
+                value = stringResource(R.string.pref_blacklist_value, blacklistedLinks.size),
+                icon = Icons.Outlined.LinkOff,
+                onClick = { showLinkBlacklistDialog = true }
             )
             SettingsDivider()
             val totalZapperRulesCount = remember(allCustomZapperRules) {
@@ -970,7 +1007,7 @@ fun SettingsScreen(
                 icon = Icons.Outlined.Description,
                 onClick = {
                     if (!isQuantumActionRunning) {
-                        exportAuditLogLauncher.launch("alex_security_audit_signed.txt")
+                        exportAuditLogLauncher.launch("adblock_security_audit_signed.txt")
                     }
                 }
             )
@@ -1222,7 +1259,7 @@ fun SettingsScreen(
                 SettingsSwitchRow(
                     title = stringResource(R.string.pref_dynamic_color_title),
                     subtitle = stringResource(R.string.pref_dynamic_color_summary),
-                    icon = Icons.Outlined.AutoAwesome,
+                    icon = Icons.Outlined.ColorLens,
                     checked = dynamicColorEnabled,
                     onCheckedChange = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

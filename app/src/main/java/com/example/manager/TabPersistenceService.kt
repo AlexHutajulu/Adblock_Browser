@@ -57,7 +57,7 @@ object BackgroundMediaController {
     private val artworkCache by lazy { object : LruCache<String, Bitmap>(24) {} }
 
     @Volatile private var activeMediaWebViewRef: WeakReference<WebView>? = null
-    @Volatile var currentTitle: String = "AlexBrowser Media"
+    @Volatile var currentTitle: String = "AdBlock Browser Media"
         private set
     @Volatile var currentArtist: String = "Pemutaran Latar Belakang Aktif"
         private set
@@ -302,8 +302,8 @@ object BackgroundMediaController {
         if (matchingWebView != null && activeWv != null && activeWv !== matchingWebView) return
         isPlaying = false
         isPrivateSession = false
-        currentTitle = "AlexBrowser Media"
-        currentArtist = "AlexBrowser"
+        currentTitle = "AdBlock Browser Media"
+        currentArtist = "AdBlock Browser"
         currentArtworkUrl = ""
         positionMs = 0L
         durationMs = 0L
@@ -340,8 +340,8 @@ object BackgroundMediaController {
             activeMediaWebViewRef = WeakReference(webView)
         }
 
-        val cleanTitle = if (isPrivate) "Private media" else title.trim().ifBlank { "AlexBrowser Media" }
-        val cleanArtist = if (isPrivate) "AlexBrowser" else artist.trim().ifBlank { "AlexBrowser" }
+        val cleanTitle = if (isPrivate) "Private media" else title.trim().ifBlank { "AdBlock Browser Media" }
+        val cleanArtist = if (isPrivate) "AdBlock Browser" else artist.trim().ifBlank { "AdBlock Browser" }
         val resolvedArtworkUrl = if (isPrivate) "" else resolveBestArtworkUrl(artworkUrl, webView?.url, cleanArtist)
         val posMs = (positionSec.coerceAtLeast(0.0) * 1000.0).toLong()
         val durMs = (durationSec.coerceAtLeast(0.0) * 1000.0).toLong()
@@ -433,6 +433,27 @@ object BackgroundMediaController {
         }
     }
 
+    private const val COLLECT_MEDIA_JS = """
+        function collectMedia(root, out, wins) {
+            if (!root) return;
+            try {
+                if (root.defaultView) wins.push(root.defaultView);
+                var nodes = root.querySelectorAll('video, audio');
+                for (var i = 0; i < nodes.length; i++) out.push(nodes[i]);
+                var all = root.querySelectorAll('*');
+                for (var j = 0; j < all.length; j++) {
+                    var el = all[j];
+                    if (el.shadowRoot) collectMedia(el.shadowRoot, out, wins);
+                    if (el.tagName === 'IFRAME') {
+                        try {
+                            if (el.contentDocument) collectMedia(el.contentDocument, out, wins);
+                        } catch (e) {}
+                    }
+                }
+            } catch (e) {}
+        }
+    """
+
     fun togglePlayPause(context: Context) {
         mainHandler.post {
             val wv = activeMediaWebViewRef?.get() ?: return@post
@@ -441,14 +462,19 @@ object BackgroundMediaController {
             wv.evaluateJavascript(
                 """
                 (function() {
-                    var mediaList = Array.from(document.querySelectorAll('video, audio'));
+                    $COLLECT_MEDIA_JS
+                    var mediaList = [];
+                    var wins = [window];
+                    collectMedia(document, mediaList, wins);
                     var active = mediaList.find(function(m) { return !m.paused && !m.ended; }) || mediaList[0];
                     if (!active) return;
                     if (active.paused) {
+                        wins.forEach(function(w) { try { w.__alexExplicitMediaPause = false; } catch (e) {} });
                         active.__alexKeepPlaying = true;
-                        active.play().catch(function(){});
+                        var p = active.play();
+                        if (p && typeof p.catch === 'function') p.catch(function(){});
                     } else {
-                        window.__alexExplicitMediaPause = true;
+                        wins.forEach(function(w) { try { w.__alexExplicitMediaPause = true; w.__alexBgTransitionUntil = 0; } catch (e) {} });
                         active.__alexKeepPlaying = false;
                         active.pause();
                     }
@@ -467,11 +493,16 @@ object BackgroundMediaController {
             wv.evaluateJavascript(
                 """
                 (function() {
-                    var mediaList = Array.from(document.querySelectorAll('video, audio'));
+                    $COLLECT_MEDIA_JS
+                    var mediaList = [];
+                    var wins = [window];
+                    collectMedia(document, mediaList, wins);
                     var active = mediaList[0];
                     if (active && active.paused) {
+                        wins.forEach(function(w) { try { w.__alexExplicitMediaPause = false; } catch (e) {} });
                         active.__alexKeepPlaying = true;
-                        active.play().catch(function(){});
+                        var p = active.play();
+                        if (p && typeof p.catch === 'function') p.catch(function(){});
                     }
                 })();
                 """.trimIndent(),
@@ -486,8 +517,12 @@ object BackgroundMediaController {
             wv.evaluateJavascript(
                 """
                 (function() {
-                    window.__alexExplicitMediaPause = true;
-                    document.querySelectorAll('video, audio').forEach(function(m) {
+                    $COLLECT_MEDIA_JS
+                    var mediaList = [];
+                    var wins = [window];
+                    collectMedia(document, mediaList, wins);
+                    wins.forEach(function(w) { try { w.__alexExplicitMediaPause = true; w.__alexBgTransitionUntil = 0; } catch (e) {} });
+                    mediaList.forEach(function(m) {
                         m.__alexKeepPlaying = false;
                         if (!m.paused) m.pause();
                     });
@@ -504,7 +539,10 @@ object BackgroundMediaController {
             wv.evaluateJavascript(
                 """
                 (function() {
-                    var mediaList = Array.from(document.querySelectorAll('video, audio'));
+                    $COLLECT_MEDIA_JS
+                    var mediaList = [];
+                    var wins = [window];
+                    collectMedia(document, mediaList, wins);
                     var active = mediaList.find(function(m) { return !m.paused && !m.ended; }) || mediaList[0];
                     if (active && isFinite(active.currentTime)) {
                         active.currentTime = Math.max(0, active.currentTime + ($deltaSeconds));
@@ -523,7 +561,10 @@ object BackgroundMediaController {
             wv.evaluateJavascript(
                 """
                 (function() {
-                    var mediaList = Array.from(document.querySelectorAll('video, audio'));
+                    $COLLECT_MEDIA_JS
+                    var mediaList = [];
+                    var wins = [window];
+                    collectMedia(document, mediaList, wins);
                     var active = mediaList.find(function(m) { return !m.paused && !m.ended; }) || mediaList[0];
                     if (active) {
                         active.currentTime = $targetSec;
@@ -572,7 +613,7 @@ class TabPersistenceService : Service() {
                     action = ACTION_SYNC_MEDIA
                     putExtra(EXTRA_IS_PLAYING, isPlaying)
                     putExtra(EXTRA_TITLE, if (isPrivate) "Private media" else title)
-                    putExtra(EXTRA_ARTIST, if (isPrivate) "AlexBrowser" else artist)
+                    putExtra(EXTRA_ARTIST, if (isPrivate) "AdBlock Browser" else artist)
                     putExtra(EXTRA_POSITION_MS, positionMs)
                     putExtra(EXTRA_DURATION_MS, durationMs)
                     putExtra(EXTRA_ARTWORK_URL, if (isPrivate) "" else artworkUrl)
@@ -637,7 +678,7 @@ class TabPersistenceService : Service() {
                 val playing = intent.getBooleanExtra(EXTRA_IS_PLAYING, BackgroundMediaController.isPlaying)
                 val isPrivate = intent.getBooleanExtra(EXTRA_IS_PRIVATE, BackgroundMediaController.isPrivateSession)
                 val title = if (isPrivate) "Private media" else (intent.getStringExtra(EXTRA_TITLE) ?: BackgroundMediaController.currentTitle)
-                val artist = if (isPrivate) "AlexBrowser" else (intent.getStringExtra(EXTRA_ARTIST) ?: BackgroundMediaController.currentArtist)
+                val artist = if (isPrivate) "AdBlock Browser" else (intent.getStringExtra(EXTRA_ARTIST) ?: BackgroundMediaController.currentArtist)
                 val posMs = intent.getLongExtra(EXTRA_POSITION_MS, BackgroundMediaController.positionMs)
                 val durMs = intent.getLongExtra(EXTRA_DURATION_MS, BackgroundMediaController.durationMs)
                 val artworkUrl = if (isPrivate) "" else (intent.getStringExtra(EXTRA_ARTWORK_URL) ?: BackgroundMediaController.currentArtworkUrl)
@@ -737,7 +778,7 @@ class TabPersistenceService : Service() {
         try {
             session.isActive = true
             val effectiveTitle = if (isPrivate) "Private media" else title
-            val effectiveArtist = if (isPrivate) "AlexBrowser" else artist
+            val effectiveArtist = if (isPrivate) "AdBlock Browser" else artist
             val effectiveArtworkUrl = if (isPrivate) "" else artworkUrl
             val resolvedArtwork = if (isPrivate) getOrCreateMediaDiscArtwork() else resolveMediaArtwork(effectiveArtist, effectiveArtworkUrl)
             if (!isPrivate && effectiveArtworkUrl.isNotBlank() && BackgroundMediaController.getCachedArtwork(effectiveArtworkUrl) == null) {

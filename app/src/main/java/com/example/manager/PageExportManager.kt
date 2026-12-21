@@ -77,7 +77,7 @@ object PageExportManager {
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(80)
-        return if (cleaned.isEmpty()) "AlexBrowser_Page" else cleaned
+        return if (cleaned.isEmpty()) "AdBlockBrowser_Page" else cleaned
     }
 
     /**

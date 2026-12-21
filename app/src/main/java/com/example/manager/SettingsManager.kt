@@ -35,8 +35,10 @@ class SettingsManager(private val context: Context) {
         private const val KEY_DOH_PROVIDER = "doh_provider_v1"
         private const val KEY_CUSTOM_DOH_URL = "custom_doh_url_v1"
         private const val KEY_CUSTOM_ABP_RULES = "custom_abp_filter_rules_v1"
+        private const val KEY_MANUAL_BLACKLIST_LINKS = "manual_blacklist_links_v1"
         private const val ZAPPER_KEY_PREFIX = "zapper_rules_"
         const val MAX_CUSTOM_ABP_RULES = 500
+        const val MAX_MANUAL_BLACKLIST_LINKS = 500
         private const val KEY_THEME = "app_theme"
         private const val KEY_ACCENT_PRESET = "app_accent_preset_v1"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled_v1"
@@ -381,6 +383,45 @@ class SettingsManager(private val context: Context) {
             editor.putString(KEY_CUSTOM_ABP_RULES, arr.toString())
         }
         editor.apply()
+    }
+
+    fun getManualBlacklistedLinks(): List<String> {
+        val raw = prefs.getString(KEY_MANUAL_BLACKLIST_LINKS, null) ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            val list = ArrayList<String>(minOf(arr.length(), MAX_MANUAL_BLACKLIST_LINKS))
+            for (i in 0 until minOf(arr.length(), MAX_MANUAL_BLACKLIST_LINKS)) {
+                val item = arr.optString(i).trim()
+                if (item.isNotBlank()) list.add(item)
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveManualBlacklistedLinks(entries: List<String>) {
+        val cleaned = LinkedHashSet<String>()
+        for (entry in entries) {
+            val trimmed = entry.trim()
+            if (trimmed.isNotBlank() && cleaned.size < MAX_MANUAL_BLACKLIST_LINKS) {
+                cleaned.add(trimmed)
+            }
+        }
+        val editor = prefs.edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(KEY_MANUAL_BLACKLIST_LINKS)
+        } else {
+            val arr = org.json.JSONArray()
+            cleaned.forEach { arr.put(it) }
+            editor.putString(KEY_MANUAL_BLACKLIST_LINKS, arr.toString())
+        }
+        editor.apply()
+    }
+
+    fun clearManualBlacklistedLinks() {
+        prefs.edit().remove(KEY_MANUAL_BLACKLIST_LINKS).apply()
     }
 
     var stealthTrapsDefusedCount: Long

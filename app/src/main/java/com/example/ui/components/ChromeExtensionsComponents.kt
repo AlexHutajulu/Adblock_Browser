@@ -163,7 +163,9 @@ fun ChromeExtensionsHubDialog(
 
     val extHubTabs by viewModel.tabs.collectAsState()
     val extHubAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val extHubSecurePolicy = if (extHubTabs.any { it.isPrivate } && !extHubAllowCapture) {
+    val extHubSecurePolicy = if (extHubAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+    } else if (extHubTabs.any { it.isPrivate }) {
         androidx.compose.ui.window.SecureFlagPolicy.SecureOn
     } else {
         androidx.compose.ui.window.SecureFlagPolicy.Inherit

@@ -472,7 +472,9 @@ fun CustomJsStudioDialog(
 
     val studioTabs by viewModel.tabs.collectAsState()
     val studioAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val studioSecurePolicy = if (studioTabs.any { it.isPrivate } && !studioAllowCapture) {
+    val studioSecurePolicy = if (studioAllowCapture) {
+        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
+    } else if (studioTabs.any { it.isPrivate }) {
         androidx.compose.ui.window.SecureFlagPolicy.SecureOn
     } else {
         androidx.compose.ui.window.SecureFlagPolicy.Inherit

@@ -29,12 +29,13 @@ import com.example.manager.PasswordVaultManager
 import com.example.ui.theme.AdBlockRadius
 
 /**
- * Passphrase entry dialog for sealing an `.alexvault` (`AQP1`) post-quantum backup.
- * Always enforces [SecureFlagPolicy.SecureOn] to prevent screenshots/recording of the passphrase.
+ * Passphrase entry dialog for sealing a `.pqvault` (`AQP1`) post-quantum backup.
+ * Enforces [SecureFlagPolicy.SecureOn] by default unless the user explicitly allows screenshots.
  */
 @Composable
 fun QuantumBackupExportDialog(
     savedPasswordsCount: Int,
+    allowScreenRecording: Boolean = false,
     onConfirm: (passphrase: CharArray, includePasswords: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -60,7 +61,7 @@ fun QuantumBackupExportDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            securePolicy = SecureFlagPolicy.SecureOn
+            securePolicy = if (allowScreenRecording) SecureFlagPolicy.SecureOff else SecureFlagPolicy.SecureOn
         )
     ) {
         Surface(
@@ -200,11 +201,12 @@ fun QuantumBackupExportDialog(
 }
 
 /**
- * Passphrase entry dialog for opening and restoring an `.alexvault` (`AQP1`) backup.
- * Always enforces [SecureFlagPolicy.SecureOn].
+ * Passphrase entry dialog for opening and restoring a `.pqvault` (`AQP1`) backup.
+ * Enforces [SecureFlagPolicy.SecureOn] by default unless the user explicitly allows screenshots.
  */
 @Composable
 fun QuantumBackupImportDialog(
+    allowScreenRecording: Boolean = false,
     onConfirm: (passphrase: CharArray) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -216,7 +218,7 @@ fun QuantumBackupImportDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            securePolicy = SecureFlagPolicy.SecureOn
+            securePolicy = if (allowScreenRecording) SecureFlagPolicy.SecureOff else SecureFlagPolicy.SecureOn
         )
     ) {
         Surface(
