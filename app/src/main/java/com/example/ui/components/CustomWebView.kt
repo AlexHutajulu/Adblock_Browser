@@ -51,7 +51,7 @@ import com.example.ui.viewmodel.BrowserViewModel
 import kotlin.math.roundToInt
 
 private const val TAG = "CustomWebView"
-private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
 private data class BlobDownloadExpectation(
     val issuedAt: Long,
