@@ -305,7 +305,7 @@ fun BrowserScreen(
         val shouldKeepTimersAlive = (backgroundPlaybackEnabled && anyAudioPlaying) || isPipMode
         if (isAppPaused && !shouldKeepTimersAlive) {
             try {
-                (webViewPool[activeTabId] ?: snapshot.firstOrNull()?.second)?.pauseTimers()
+                (webViewPool[activeTabId] ?: snapshot.firstOrNull()?.value)?.pauseTimers()
             } catch (_: Throwable) {}
         }
     }
@@ -6659,6 +6659,8 @@ fun SecurityDashboardDialog(
     val trackerCookiesBlocked by viewModel?.trackerCookiesBlockedCount?.collectAsState() ?: remember { mutableLongStateOf(0L) }
     val fingerprintingBlocked by viewModel?.fingerprintingBlockedCount?.collectAsState() ?: remember { mutableLongStateOf(0L) }
     val privacyShieldMode by viewModel?.privacyShieldMode?.collectAsState() ?: remember { mutableStateOf(com.example.manager.PrivacyShieldMode.STANDARD) }
+    val tabsList by viewModel?.tabs?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
+    val currentTab = remember(tabsList, activeTabId) { tabsList.find { it.id == activeTabId } }
     val dashAllowCapture by viewModel?.allowScreenRecording?.collectAsState() ?: remember { mutableStateOf(false) }
     val dashSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(dashAllowCapture)
 
