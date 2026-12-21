@@ -246,6 +246,17 @@ class MemoryAndBatteryEfficiencyTest {
                 customWebViewSource.contains("DocumentStartCosmetics.remove(this)") &&
                 customWebViewSource.contains("DolbyMediaEngine.clearWebViewCache(this)")
         )
+        val safeDestroyBody = customWebViewSource.substringAfter("fun WebView.safeDestroy()")
+        assertFalse(
+            "WebView.safeDestroy must not call loadUrl(\"about:blank\") before destroy (prevents re-entrant Chromium native crash)",
+            safeDestroyBody.contains("loadUrl(\"about:blank\")")
+        )
+        assertTrue(
+            "onCreateWindow popup cleanup must defer safeDestroy via mainHandler to avoid re-entrant Chromium crash and detached View.post leak",
+            customWebViewSource.contains("mainHandler.post { viewToDestroy.safeDestroy() }") &&
+                customWebViewSource.contains("mainHandler.postDelayed(cleanupTask, 8000L)") &&
+                customWebViewSource.contains("timeoutRunnable?.let { mainHandler.removeCallbacks(it) }")
+        )
         assertTrue(
             "PasswordVaultManager clipboard auto-clear must use applicationContext",
             passwordVaultSource.contains("val appContext = context.applicationContext ?: context")

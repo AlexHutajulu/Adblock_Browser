@@ -1783,8 +1783,9 @@ fun CustomWebView(
                             var timeoutRunnable: Runnable? = null
                             newWebView.webViewClient = object : WebViewClient() {
                                 private fun openAndDestroy(targetView: WebView?, url: String?): Boolean {
+                                    if (handled.get()) return true
                                     if (!url.isNullOrBlank() && url != "about:blank" && handled.compareAndSet(false, true)) {
-                                        timeoutRunnable?.let { targetView?.removeCallbacks(it) }
+                                        timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                                         val trimmedUrl = url.trim()
                                         if (com.example.manager.SecurityGuardEngine.isDangerousInternalScheme(trimmedUrl)) {
                                             Log.w(TAG, "Blocked dangerous popup internal scheme: $trimmedUrl")
@@ -1845,7 +1846,8 @@ fun CustomWebView(
                                         } else {
                                             Log.w(TAG, "Blocked unsafe popup scheme: $trimmedUrl")
                                         }
-                                        targetView?.safeDestroy()
+                                        val viewToDestroy = targetView ?: newWebView
+                                        mainHandler.post { viewToDestroy.safeDestroy() }
                                         return true
                                     }
                                     return false
@@ -1871,7 +1873,7 @@ fun CustomWebView(
                                     }
                                 }
                                 timeoutRunnable = cleanupTask
-                                newWebView.postDelayed(cleanupTask, 8000L)
+                                mainHandler.postDelayed(cleanupTask, 8000L)
                                 return true
                             }
                             newWebView.safeDestroy()
@@ -3382,7 +3384,7 @@ fun WebView.safeDestroy() {
             desktopCompatScriptStates.remove(this)
         }
         webChromeClient = null
-        loadUrl("about:blank")
+        webViewClient = WebViewClient()
         removeAllViews()
         (parent as? android.view.ViewGroup)?.removeView(this)
         destroy()
