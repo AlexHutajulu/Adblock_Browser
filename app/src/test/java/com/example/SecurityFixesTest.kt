@@ -252,7 +252,8 @@ class SecurityFixesTest {
         )
         assertTrue(
             "CustomWebView must use shared mainHandler instead of per-call Handler allocations",
-            customWebViewSource.contains("private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())")
+            customWebViewSource.contains("private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }") ||
+                customWebViewSource.contains("private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())")
         )
         assertFalse(
             "SSL error logger must not leak full error?.toString() URL to Log.e",
