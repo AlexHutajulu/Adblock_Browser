@@ -428,13 +428,13 @@ class MemoryAndBatteryEfficiencyTest {
                 visualKiller.contains("new WeakSet()")
         )
 
-        val ruleSet = com.example.manager.AbpRuleEngine.parseFilterList(
-            """
-            ||ads.example.com/banner.js
-            @@||safe.example.com/analytics.js
-            ||forced.example.com/script.js${'$'}important
-            @@||forced.example.com/script.js
-            """.trimIndent()
+        val ruleSet = com.example.manager.AbpRuleEngine.build(
+            sequenceOf(
+                "||ads.example.com/banner.js",
+                "@@||safe.example.com/analytics.js",
+                "||forced.example.com/script.js\$important",
+                "@@||forced.example.com/script.js"
+            )
         )
         val blockedEval = ruleSet.evaluateRequest(
             "https://ads.example.com/banner.js",
@@ -476,7 +476,7 @@ class MemoryAndBatteryEfficiencyTest {
                 dolbyScript.contains("!inBg && !document.hidden")
         )
 
-        val javaRoot = resolveMainJavaRoot()
+        val javaRoot = findJavaRoot()
         val settingsSource = File(javaRoot, "com/example/manager/SettingsManager.kt").readText()
         assertTrue(
             "SettingsManager must debounce encrypted counter writes instead of encrypting on every blocked request",
