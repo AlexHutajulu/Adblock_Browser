@@ -192,6 +192,7 @@ object EncryptedPreferencesManager {
             val editor = targetPrefs.edit()
             var migratedAny = false
             val securitySensitiveLegacyDenyKeys = setOf(
+                "allow_screen_recording",
                 "pq_script_signing_enforced",
                 "strict_quantum_tls_enabled",
                 "vault_biometric_lock_enabled",

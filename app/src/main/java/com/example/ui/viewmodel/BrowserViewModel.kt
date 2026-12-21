@@ -283,7 +283,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
     val activeTabId = _activeTabId.asStateFlow()
 
+    private var tabSaveJob: kotlinx.coroutines.Job? = null
+
     private fun saveCurrentTabsToPreferences() {
+        tabSaveJob?.cancel()
+        tabSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(350L)
+            val regularTabs = _tabs.value.filter { !it.isPrivate }
+            settings.saveTabs(regularTabs, _activeTabId.value)
+        }
+    }
+
+    fun flushTabPersistenceNow() {
+        tabSaveJob?.cancel()
+        tabSaveJob = null
         val regularTabs = _tabs.value.filter { !it.isPrivate }
         settings.saveTabs(regularTabs, _activeTabId.value)
     }
@@ -770,11 +783,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateTabPlayingAudio(tabId: String, isPlayingAudio: Boolean) {
+        val existing = _tabs.value.find { it.id == tabId } ?: return
+        if (existing.isPlayingAudio == isPlayingAudio) return
         _tabs.update { currentTabs ->
             currentTabs.map {
-                if (it.id == tabId && it.isPlayingAudio != isPlayingAudio) {
-                    it.copy(isPlayingAudio = isPlayingAudio)
-                } else it
+                if (it.id == tabId) it.copy(isPlayingAudio = isPlayingAudio) else it
             }
         }
     }
@@ -1051,12 +1064,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        val threat = com.example.manager.SecurityGuardEngine.inspectUrlThreat(
+        val baseThreat = com.example.manager.SecurityGuardEngine.inspectUrlThreat(
             url = finalUrl,
             httpsOnlyEnabled = _httpsOnlyMode.value,
             phishingProtectionEnabled = _phishingProtectionEnabled.value,
             isUserTrustedHost = isTrusted
         )
+        val threat = if (baseThreat.severity == com.example.manager.ThreatSeverity.SAFE &&
+            _adguardDnsLayerEnabled.value && !isTrusted && host.isNotEmpty()
+        ) {
+            when (com.yourbrowser.adblock.AdGuardDnsFilter.peekCachedVerdict(host)) {
+                true -> {
+                    incrementBlockedStats(finalUrl, "DNS Filter")
+                    com.example.manager.SecurityThreatAssessment(
+                        url = finalUrl,
+                        host = host,
+                        severity = com.example.manager.ThreatSeverity.MALWARE_OR_SCAM,
+                        title = "Diblokir oleh DNS-over-HTTPS",
+                        reason = "Domain $host diblokir oleh filter DNS aman.",
+                        recommendation = "Kembali ke halaman aman untuk melindungi perangkat Anda."
+                    )
+                }
+                null -> {
+                    com.yourbrowser.adblock.AdGuardDnsFilter.prefetch(host)
+                    baseThreat
+                }
+                false -> baseThreat
+            }
+        } else {
+            baseThreat
+        }
         if (threat.severity != com.example.manager.ThreatSeverity.SAFE) {
             _tabSecurityThreats.update { it + (activeId to threat) }
         } else {
@@ -1166,23 +1203,53 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _showTabsDialog.update { false }
 
         if (_backgroundPlaybackEnabled.value) {
-            webViewPool.values.forEach { wv ->
-                try {
-                    wv.onResume()
-                    wv.resumeTimers()
-                } catch (_: Exception) {}
+            val playingTabIds = _tabs.value.filter { it.isPlayingAudio }.map { it.id }.toSet()
+            if (playingTabIds.isNotEmpty()) {
+                val activeAudioViews = synchronized(webViewPool) {
+                    playingTabIds.mapNotNull { webViewPool[it] }
+                }
+                activeAudioViews.forEach { wv ->
+                    try {
+                        wv.onResume()
+                        wv.resumeTimers()
+                    } catch (_: Exception) {}
+                }
             }
         }
 
         if (safeInitialUrl.isNotEmpty() && safeInitialUrl != "about:blank") {
             val host = com.example.manager.SecurityGuardEngine.extractHost(safeInitialUrl)
             val isTrusted = com.example.manager.SecurityGuardEngine.isHostUserTrusted(getApplication(), host)
-            val threat = com.example.manager.SecurityGuardEngine.inspectUrlThreat(
+            val baseThreat = com.example.manager.SecurityGuardEngine.inspectUrlThreat(
                 url = safeInitialUrl,
                 httpsOnlyEnabled = _httpsOnlyMode.value,
                 phishingProtectionEnabled = _phishingProtectionEnabled.value,
                 isUserTrustedHost = isTrusted
             )
+            val threat = if (baseThreat.severity == com.example.manager.ThreatSeverity.SAFE &&
+                _adguardDnsLayerEnabled.value && !isTrusted && host.isNotEmpty()
+            ) {
+                when (com.yourbrowser.adblock.AdGuardDnsFilter.peekCachedVerdict(host)) {
+                    true -> {
+                        incrementBlockedStats(safeInitialUrl, "DNS Filter")
+                        com.example.manager.SecurityThreatAssessment(
+                            url = safeInitialUrl,
+                            host = host,
+                            severity = com.example.manager.ThreatSeverity.MALWARE_OR_SCAM,
+                            title = "Diblokir oleh DNS-over-HTTPS",
+                            reason = "Domain $host diblokir oleh filter DNS aman.",
+                            recommendation = "Kembali ke halaman aman untuk melindungi perangkat Anda."
+                        )
+                    }
+                    null -> {
+                        com.yourbrowser.adblock.AdGuardDnsFilter.prefetch(host)
+                        baseThreat
+                    }
+                    false -> baseThreat
+                }
+            } else {
+                baseThreat
+            }
             if (threat.severity != com.example.manager.ThreatSeverity.SAFE) {
                 _tabSecurityThreats.update { it + (newTab.id to threat) }
             } else {
@@ -1525,42 +1592,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (url.isNotBlank() && url != "about:blank") {
             pushTabHistoryUrl(tabId, url)
         }
+        val existing = _tabs.value.find { it.id == tabId } ?: return
+        if (existing.url == url) return
+        if (!existing.isPrivate && url != "about:blank") {
+            settings.lastOpenedUrl = url
+        }
         _tabs.update { currentTabs ->
             currentTabs.map { tab ->
-                if (tab.id == tabId) {
-                    if (!tab.isPrivate && url != "about:blank") {
-                        settings.lastOpenedUrl = url
-                    }
-                    tab.copy(url = url)
-                } else {
-                    tab
-                }
+                if (tab.id == tabId) tab.copy(url = url) else tab
             }
         }
         saveCurrentTabsToPreferences()
     }
 
     fun updateTabTitle(tabId: String, title: String) {
+        val existing = _tabs.value.find { it.id == tabId } ?: return
+        val newTitle = when {
+            title.isNotBlank() && title != "about:blank" -> title
+            existing.url.isNotBlank() && !existing.url.startsWith("about:") -> {
+                try {
+                    android.net.Uri.parse(existing.url).host ?: "Untitled"
+                } catch (e: Exception) { "Untitled" }
+            }
+            else -> existing.title.ifBlank { "Untitled" }
+        }
+        if (existing.title == newTitle) return
         _tabs.update { currentTabs ->
             currentTabs.map { tab ->
-                if (tab.id == tabId) {
-                    val newTitle = when {
-                        title.isNotBlank() && title != "about:blank" -> title
-                        tab.url.isNotBlank() && !tab.url.startsWith("about:") -> {
-                            try {
-                                android.net.Uri.parse(tab.url).host ?: "Untitled"
-                            } catch (e: Exception) { "Untitled" }
-                        }
-                        else -> tab.title.ifBlank { "Untitled" }
-                    }
-                    tab.copy(title = newTitle)
-                } else tab
+                if (tab.id == tabId) tab.copy(title = newTitle) else tab
             }
         }
         saveCurrentTabsToPreferences()
     }
 
     fun updateTabProgress(tabId: String, progress: Int) {
+        val existing = _tabs.value.find { it.id == tabId } ?: return
+        if (existing.progress == progress) return
         _tabs.update { currentTabs ->
             currentTabs.map {
                 if (it.id == tabId) it.copy(progress = progress) else it
@@ -1569,6 +1636,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateTabLoading(tabId: String, isLoading: Boolean) {
+        val existing = _tabs.value.find { it.id == tabId } ?: return
+        if (existing.isLoading == isLoading) return
         _tabs.update { currentTabs ->
             currentTabs.map {
                 if (it.id == tabId) it.copy(isLoading = isLoading) else it
@@ -1577,6 +1646,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateTabNavigation(tabId: String, canBack: Boolean, canForward: Boolean) {
+        val existing = _tabs.value.find { it.id == tabId } ?: return
+        if (existing.canGoBack == canBack && existing.canGoForward == canForward) return
         _tabs.update { currentTabs ->
             currentTabs.map {
                 if (it.id == tabId) it.copy(canGoBack = canBack, canGoForward = canForward) else it
@@ -1585,6 +1656,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateTabError(tabId: String, errorDescription: String?) {
+        val existing = _tabs.value.find { it.id == tabId } ?: return
+        if (existing.loadError == errorDescription) return
         _tabs.update { currentTabs ->
             currentTabs.map {
                 if (it.id == tabId) it.copy(loadError = errorDescription) else it
@@ -1760,10 +1833,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun emergencyPrivacyReset() {
+        val existingWebViews = synchronized(sharedWebViewPool) {
+            val copy = sharedWebViewPool.values.toList()
+            sharedWebViewPool.clear()
+            copy
+        }
+        existingWebViews.forEach { it.safeDestroy() }
+
+        com.example.manager.BackgroundMediaController.clearSession(
+            context = getApplication(),
+            onlyIfPrivate = false,
+            matchingWebView = null
+        )
+        lockPasswordVault()
+        _pendingPermissionRequest.value?.onDeny?.invoke()
+        _pendingPermissionRequest.value = null
+
         val privTab = BrowserTab(url = "", title = "Private Tab", isPrivate = true)
         _tabs.update { listOf(privTab) }
         _activeTabId.update { privTab.id }
         _navigationActions.update { emptyMap() }
+        _tabHistoryStacks.value = emptyMap()
+        _tabSecurityThreats.value = emptyMap()
         _closedTabs.clear()
         settings.clearPersistedTabs()
         
@@ -2024,10 +2115,31 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun resetToDefaults() {
-        setAdBlockEnabled(true)
+        setAdBlockMode(com.example.manager.AdBlockMode.BALANCED)
         setTrackerBlockEnabled(true)
+        setBlockSuspiciousRedirects(true)
         setOpenPopupsInNewTab(true)
+        setAdguardDnsLayerEnabled(true)
+        setDohProvider(com.yourbrowser.adblock.DohProvider.ADGUARD_DEFAULT, "")
+        setPrivacyShieldMode(com.example.manager.PrivacyShieldMode.STANDARD)
+        setPreventWebRtcLeak(true)
+        setStrictWebRtcMode(false)
+        setHttpsOnlyMode(true)
+        setPhishingProtectionEnabled(true)
+        setBlockCameraMicStrict(false)
+        setBlockClipboardHijack(true)
+        setBlockHiddenPopups(true)
+        setAllowScreenRecording(false)
+        setStrictQuantumTlsEnabled(false)
+        setPqScriptSigningEnforced(true)
+        setVaultBiometricLockEnabled(true)
+        setClearCookiesOnExit(false)
         setBackgroundPlaybackEnabled(true)
+        setStreamingBoostEnabled(false)
+        setDataSaverEnabled(false)
+        setDownloadAcceleration("4")
+        setInspectToolsEnabled(false)
+        setForceWebPageDarkMode(false)
         setSearchEngine("Google")
         setTheme(AppTheme.SYSTEM)
         setAccentPreset(com.example.manager.AppAccentPreset.COBALT)
@@ -2062,6 +2174,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             com.example.manager.SecurityGuardEngine.purgeIncognitoWebViewProfile()
 
             if (closeTabs) {
+                val existingWebViews = synchronized(sharedWebViewPool) {
+                    val copy = sharedWebViewPool.values.toList()
+                    sharedWebViewPool.clear()
+                    copy
+                }
+                existingWebViews.forEach { it.safeDestroy() }
+                com.example.manager.BackgroundMediaController.clearSession(
+                    context = getApplication(),
+                    onlyIfPrivate = false,
+                    matchingWebView = null
+                )
+                _pendingPermissionRequest.value?.onDeny?.invoke()
+                _pendingPermissionRequest.value = null
+                _activePermissions.value = emptyMap()
+                _tabHistoryStacks.value = emptyMap()
+                _tabSecurityThreats.value = emptyMap()
+                _navigationActions.value = emptyMap()
+                devToolsController.clearAll()
+                com.example.manager.SecurityGuardEngine.clearTemporaryBypasses()
                 settings.clearPersistedTabs()
                 val defaultTab = BrowserTab(url = "", title = "New Tab", isPrivate = false)
                 _tabs.update { listOf(defaultTab) }
@@ -2200,7 +2331,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private val _customJsScripts = MutableStateFlow(
-        com.example.manager.CustomJsToolbarManager.loadScripts(application)
+        com.example.manager.CustomJsToolbarManager.TEMPLATE_GALLERY
     )
     val customJsScripts = _customJsScripts.asStateFlow()
 
@@ -2282,6 +2413,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setHttpsOnlyMode(enabled: Boolean) {
         com.example.manager.SecurityGuardEngine.setHttpsOnlyEnabled(getApplication(), enabled)
         _httpsOnlyMode.value = enabled
+        if (enabled) {
+            val upgrades = mutableMapOf<String, String>()
+            _tabs.value.forEach { tab ->
+                if (tab.url.startsWith("http://", ignoreCase = true)) {
+                    val host = com.example.manager.SecurityGuardEngine.extractHost(tab.url)
+                    val isTrusted = com.example.manager.SecurityGuardEngine.isHostUserTrusted(getApplication(), host)
+                    if (!isTrusted) {
+                        val upgraded = com.example.manager.SecurityGuardEngine.upgradeUrlIfHttpsOnly(tab.url, true)
+                        if (upgraded != tab.url) {
+                            upgrades[tab.id] = upgraded
+                        }
+                    }
+                }
+            }
+            if (upgrades.isNotEmpty()) {
+                _tabs.update { current ->
+                    current.map { tab ->
+                        val nextUrl = upgrades[tab.id]
+                        if (nextUrl != null) tab.copy(url = nextUrl, isLoading = true) else tab
+                    }
+                }
+                _navigationActions.update { current ->
+                    val next = current.toMutableMap()
+                    upgrades.forEach { (tabId, nextUrl) ->
+                        next[tabId] = NavigationAction.LoadUrl(nextUrl)
+                    }
+                    next
+                }
+            }
+        } else {
+            _tabSecurityThreats.update { current ->
+                current.filterValues { it.severity != com.example.manager.ThreatSeverity.HTTP_INSECURE }
+            }
+        }
     }
 
     private val _phishingProtectionEnabled = MutableStateFlow(
@@ -2292,6 +2457,48 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setPhishingProtectionEnabled(enabled: Boolean) {
         com.example.manager.SecurityGuardEngine.setPhishingProtectionEnabled(getApplication(), enabled)
         _phishingProtectionEnabled.value = enabled
+        if (enabled) {
+            val detectedThreats = mutableMapOf<String, com.example.manager.SecurityThreatAssessment>()
+            _tabs.value.forEach { tab ->
+                if (tab.url.startsWith("http://", ignoreCase = true) || tab.url.startsWith("https://", ignoreCase = true)) {
+                    val host = com.example.manager.SecurityGuardEngine.extractHost(tab.url)
+                    val isTrusted = com.example.manager.SecurityGuardEngine.isHostUserTrusted(getApplication(), host)
+                    val assessment = com.example.manager.SecurityGuardEngine.inspectUrlThreat(
+                        url = tab.url,
+                        httpsOnlyEnabled = _httpsOnlyMode.value,
+                        phishingProtectionEnabled = true,
+                        isUserTrustedHost = isTrusted
+                    )
+                    if (assessment.severity == com.example.manager.ThreatSeverity.SUSPICIOUS_PHISHING ||
+                        assessment.severity == com.example.manager.ThreatSeverity.MALWARE_OR_SCAM
+                    ) {
+                        detectedThreats[tab.id] = assessment
+                    }
+                }
+            }
+            if (detectedThreats.isNotEmpty()) {
+                _tabSecurityThreats.update { it + detectedThreats }
+                _tabs.update { current ->
+                    current.map { tab ->
+                        if (detectedThreats.containsKey(tab.id)) tab.copy(isLoading = false) else tab
+                    }
+                }
+                _navigationActions.update { current ->
+                    val next = current.toMutableMap()
+                    detectedThreats.keys.forEach { tabId ->
+                        next[tabId] = NavigationAction.StopLoading()
+                    }
+                    next
+                }
+            }
+        } else {
+            _tabSecurityThreats.update { current ->
+                current.filterValues {
+                    it.severity != com.example.manager.ThreatSeverity.SUSPICIOUS_PHISHING &&
+                        it.severity != com.example.manager.ThreatSeverity.MALWARE_OR_SCAM
+                }
+            }
+        }
     }
 
     private val _blockCameraMicStrict = MutableStateFlow(
@@ -2302,6 +2509,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setBlockCameraMicStrict(enabled: Boolean) {
         com.example.manager.SecurityGuardEngine.setBlockCameraMicStrict(getApplication(), enabled)
         _blockCameraMicStrict.value = enabled
+        if (enabled) {
+            _activePermissions.update { current ->
+                val updated = mutableMapOf<String, Set<SitePermissionType>>()
+                current.forEach { (tabId, perms) ->
+                    val remaining = perms - SitePermissionType.CAMERA - SitePermissionType.MICROPHONE
+                    if (remaining.isNotEmpty()) {
+                        updated[tabId] = remaining
+                    }
+                }
+                updated
+            }
+            val pending = _pendingPermissionRequest.value
+            if (pending != null && pending.types.any {
+                    it == SitePermissionType.CAMERA || it == SitePermissionType.MICROPHONE
+                }
+            ) {
+                pending.onDeny.invoke()
+                _pendingPermissionRequest.value = null
+            }
+        }
     }
 
     private val _blockClipboardHijack = MutableStateFlow(
@@ -2345,6 +2572,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setPqScriptSigningEnforced(enabled: Boolean) {
         settings.pqScriptSigningEnforced = enabled
         _pqScriptSigningEnforced.value = enabled
+        if (!enabled) {
+            com.example.manager.SecurityLogger.logSecurityEvent(
+                type = com.example.manager.SecurityLogger.EventType.VALIDATION_ERROR,
+                component = "BrowserViewModel",
+                message = "PQ script signing enforcement disabled by user",
+                severity = "WARNING"
+            )
+        }
+        val app = getApplication<Application>()
+        _extensions.value = com.example.manager.BrowserExtensionManager.loadExtensions(app)
+        _customJsScripts.value = com.example.manager.CustomJsToolbarManager.loadScripts(app)
     }
 
     fun refreshQuantumPosture() {
@@ -2703,7 +2941,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private val _extensions = MutableStateFlow(
-        com.example.manager.BrowserExtensionManager.loadExtensions(application)
+        com.example.manager.BrowserExtensionManager.BUILT_IN_EXTENSIONS
     )
     val extensions = _extensions.asStateFlow()
 
@@ -2869,12 +3107,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch(Dispatchers.IO) {
             downloadRepository.clearIncognito()
+            val app = getApplication<Application>()
+            val verifiedScripts = com.example.manager.CustomJsToolbarManager.loadScripts(app)
+            val verifiedExtensions = com.example.manager.BrowserExtensionManager.loadExtensions(app)
+            _customJsScripts.value = verifiedScripts
+            _extensions.value = verifiedExtensions
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        _pendingPermissionRequest.value?.onDeny?.invoke()
+        _pendingPermissionRequest.value = null
+        exitVideoFullscreenCallback = null
         closeAllPrivateTabs()
+        flushTabPersistenceNow()
+        val remaining = synchronized(sharedWebViewPool) {
+            val copy = sharedWebViewPool.values.toList()
+            sharedWebViewPool.clear()
+            copy
+        }
+        remaining.forEach { it.safeDestroy() }
+        com.example.manager.DolbyMediaEngine.releaseNativeEffects()
     }
 
     companion object {
@@ -2891,10 +3145,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         const val MAX_CONSOLE_ENTRIES_PER_SECOND = 60
         const val MAX_ZAPPER_RULES_PER_HOST = 100
         private val ZAPPER_TAG_SANITIZE_REGEX = Regex("[^a-zA-Z0-9_-]")
+        private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
 
         fun normalizeTabGroupName(raw: String?): String? {
             val cleaned = raw.orEmpty()
-                .replace(Regex("\\s+"), " ")
+                .replace(WHITESPACE_COLLAPSE_REGEX, " ")
                 .trim()
                 .take(24)
             return cleaned.ifEmpty { null }

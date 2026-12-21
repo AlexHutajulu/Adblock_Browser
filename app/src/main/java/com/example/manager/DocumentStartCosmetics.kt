@@ -33,16 +33,30 @@ object DocumentStartCosmetics {
 })();
     """
 
+    private val scriptHandlers = java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>()
+
     fun install(webView: WebView) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
-                WebViewCompat.addDocumentStartJavaScript(
-                    webView,
-                    SCRIPT,
-                    setOf("*")
-                )
+                synchronized(scriptHandlers) {
+                    scriptHandlers.remove(webView)?.remove()
+                    val handler = WebViewCompat.addDocumentStartJavaScript(
+                        webView,
+                        SCRIPT,
+                        setOf("*")
+                    )
+                    scriptHandlers[webView] = handler
+                }
             } catch (_: Exception) {}
         }
+    }
+
+    fun remove(webView: WebView) {
+        try {
+            synchronized(scriptHandlers) {
+                scriptHandlers.remove(webView)?.remove()
+            }
+        } catch (_: Exception) {}
     }
 
     fun buildCosmeticCssForHost(host: String): String {

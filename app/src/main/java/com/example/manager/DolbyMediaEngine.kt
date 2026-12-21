@@ -323,7 +323,15 @@ object DolbyMediaEngine {
         )
     }
 
-    private val dspExecutor = Executors.newSingleThreadExecutor()
+    private val dspExecutor = java.util.concurrent.ThreadPoolExecutor(
+        0,
+        1,
+        30L,
+        java.util.concurrent.TimeUnit.SECONDS,
+        java.util.concurrent.LinkedBlockingQueue(16),
+        { r -> Thread(r, "AlexDolbyDsp").apply { isDaemon = true } },
+        java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy()
+    )
 
     @Volatile
     private var lastAppliedAtmosEnabled: Boolean? = null
@@ -335,7 +343,51 @@ object DolbyMediaEngine {
     private var virtualizer: Virtualizer? = null
     private var bassBoost: BassBoost? = null
 
-    private val webViewStateCache = WeakHashMap<WebView, String>()
+    private data class WebViewDolbyState(
+        val url: String,
+        val atmosEnabled: Boolean,
+        val atmosProfile: DolbyAtmosProfile,
+        val visionEnabled: Boolean,
+        val visionMode: DolbyVisionMode
+    )
+
+    private val webViewStateCache = WeakHashMap<WebView, WebViewDolbyState>()
+
+    /** Releases native AudioEffect DSP handles immediately to prevent audio pipeline battery drain and native leaks. */
+    fun releaseNativeEffects() {
+        lastAppliedAtmosEnabled = null
+        lastAppliedAtmosProfile = null
+        try {
+            dspExecutor.execute {
+                synchronized(this) {
+                    try {
+                        dynamicsProcessing?.enabled = false
+                        dynamicsProcessing?.release()
+                    } catch (_: Throwable) {}
+                    dynamicsProcessing = null
+
+                    try {
+                        virtualizer?.enabled = false
+                        virtualizer?.release()
+                    } catch (_: Throwable) {}
+                    virtualizer = null
+
+                    try {
+                        bassBoost?.enabled = false
+                        bassBoost?.release()
+                    } catch (_: Throwable) {}
+                    bassBoost = null
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    fun clearWebViewCache(webView: WebView?) {
+        if (webView == null) return
+        synchronized(webViewStateCache) {
+            webViewStateCache.remove(webView)
+        }
+    }
 
     /** Probes codecs, AudioEffect descriptors, Spatializer, and display HDR without equating generic APIs to native Dolby support. */
     fun detectDeviceCapabilities(context: Context, forceRefresh: Boolean = false): DolbyDeviceCapabilities {
@@ -796,6 +848,28 @@ object DolbyMediaEngine {
         visionMode: DolbyVisionMode
     ) {
         if (webView == null) return
+        val currentUrl = try { webView.url.orEmpty() } catch (_: Throwable) { "" }
+        val nextState = WebViewDolbyState(
+            url = currentUrl,
+            atmosEnabled = atmosEnabled,
+            atmosProfile = atmosProfile,
+            visionEnabled = visionEnabled,
+            visionMode = visionMode
+        )
+        val prevState = synchronized(webViewStateCache) { webViewStateCache[webView] }
+        // Avoid compiling and running Dolby JS when both effects are OFF and were not active on this WebView.
+        if (!atmosEnabled && !visionEnabled && (prevState == null || (!prevState.atmosEnabled && !prevState.visionEnabled))) {
+            synchronized(webViewStateCache) {
+                webViewStateCache[webView] = nextState
+            }
+            return
+        }
+        if (prevState == nextState) {
+            return
+        }
+        synchronized(webViewStateCache) {
+            webViewStateCache[webView] = nextState
+        }
         val script = buildWebViewDolbyEngineScript(
             atmosEnabled = atmosEnabled,
             atmosProfile = atmosProfile,

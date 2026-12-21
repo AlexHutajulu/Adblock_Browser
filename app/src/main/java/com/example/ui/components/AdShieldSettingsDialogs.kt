@@ -84,10 +84,15 @@ fun DohProviderDialog(
     var customUrlInput by remember(currentCustomUrl) { mutableStateOf(currentCustomUrl) }
     var showUrlError by remember { mutableStateOf(false) }
 
+    val allowCapture = com.example.manager.LocalAllowScreenCapture.current
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowCapture)
+        )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowCapture)
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
@@ -296,9 +301,10 @@ fun LinkBlacklistDialog(
     onAddBlacklistedLink: (String, Boolean) -> LinkBlacklistAddResult,
     onRemoveBlacklistedLink: (String) -> Unit,
     onClearAllBlacklistedLinks: () -> Unit,
-    securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
+    securePolicy: SecureFlagPolicy = com.example.manager.rememberScreenCaptureSecurePolicy(),
     onDismiss: () -> Unit
 ) {
+    val allowCapture = securePolicy == SecureFlagPolicy.SecureOff
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -307,6 +313,7 @@ fun LinkBlacklistDialog(
             securePolicy = securePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowCapture)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -705,10 +712,15 @@ fun AdShieldRulesDialog(
     val sortedWhitelist = remember(whitelistedDomains) { whitelistedDomains.sorted() }
     val totalZapperCount = remember(zapperRulesByDomain) { zapperRulesByDomain.values.sumOf { it.size } }
 
+    val allowCapture = com.example.manager.LocalAllowScreenCapture.current
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowCapture)
+        )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowCapture)
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)

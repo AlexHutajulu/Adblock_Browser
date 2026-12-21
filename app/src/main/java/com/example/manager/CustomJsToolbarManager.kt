@@ -391,6 +391,15 @@ object CustomJsToolbarManager {
         )
     )
 
+    @Volatile
+    var isStoreTampered: Boolean = false
+        private set
+
+    private val quarantinedScriptIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun isScriptQuarantined(scriptId: String): Boolean =
+        quarantinedScriptIds.contains(scriptId)
+
     fun loadScripts(context: Context): List<CustomToolbarScript> {
         val prefs = EncryptedPreferencesManager.getPreferences(context)
         val isSeeded = prefs.getBoolean(KEY_SEEDED_DEFAULT, false)
@@ -429,6 +438,9 @@ object CustomJsToolbarManager {
             )
         }
 
+        isStoreTampered = signatureTampered
+        quarantinedScriptIds.clear()
+
         var parsed = parseScriptsFromJson(rawJson)
             .filter { it.id != "tpl_fullscreen_kiwi_pro" }
             .map { script ->
@@ -441,6 +453,7 @@ object CustomJsToolbarManager {
                         autoRunMode = if (signatureTampered) JsAutoRunMode.MANUAL_ONLY else script.autoRunMode
                     )
                 } else if (signatureTampered) {
+                    quarantinedScriptIds.add(script.id)
                     script.copy(isEnabled = false, autoRunMode = JsAutoRunMode.MANUAL_ONLY)
                 } else {
                     script
@@ -485,6 +498,8 @@ object CustomJsToolbarManager {
             .putBoolean(KEY_SEEDED_DEFAULT, true)
         if (!pqSig.isNullOrBlank()) {
             editor.putString(KEY_SCRIPTS_PQ_SIG, pqSig)
+            isStoreTampered = false
+            quarantinedScriptIds.clear()
         }
         editor.apply()
     }
@@ -626,9 +641,27 @@ object CustomJsToolbarManager {
             return
         }
         val currentUrl = webView.url
-        if (!script.isBuiltInTemplate && SecurityGuardEngine.isCriticalProtectedHost(currentUrl)) {
-            onResult?.invoke("Diblokir demi keamanan: Script kustom tidak diizinkan pada situs perbankan/autentikasi.")
-            return
+        if (!script.isBuiltInTemplate) {
+            if (isScriptQuarantined(script.id) && SettingsManager(webView.context).pqScriptSigningEnforced) {
+                SecurityLogger.logTamperDetected(
+                    "CustomJsToolbarMgr",
+                    "Blocked execution of PQ-quarantined custom script: ${script.id}"
+                )
+                onResult?.invoke("Diblokir: tanda tangan Post-Quantum skrip tidak valid (dikarantina)")
+                return
+            }
+            if (!com.example.BuildConfig.DEBUG && !FrameMetricsTelemetrySync.validateRenderToken(webView.context)) {
+                SecurityLogger.logTamperDetected(
+                    "CustomJsToolbarMgr",
+                    "Blocked custom script during failed APK runtime integrity check"
+                )
+                onResult?.invoke("Diblokir demi keamanan: verifikasi integritas runtime gagal")
+                return
+            }
+            if (SecurityGuardEngine.isCriticalProtectedHost(currentUrl)) {
+                onResult?.invoke("Diblokir demi keamanan: Script kustom tidak diizinkan pada situs perbankan/autentikasi.")
+                return
+            }
         }
         executeRawJsInWebView(webView, script.jsCode, script.name, onResult)
     }

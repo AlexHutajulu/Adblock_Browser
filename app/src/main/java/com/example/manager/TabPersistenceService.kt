@@ -34,13 +34,23 @@ import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** Bridges the active HTML5 media WebView with [TabPersistenceService] for MediaStyle, HyperIsland, and One UI media controls. */
 object BackgroundMediaController {
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
-    // Bounded pool: artwork requests are triggered by untrusted page JS.
-    private val artworkExecutor = Executors.newFixedThreadPool(2)
+    // Bounded daemon pool with idle timeout so background artwork threads terminate when unused.
+    private val artworkExecutor = ThreadPoolExecutor(
+        0,
+        2,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(8),
+        { r -> Thread(r, "AlexMediaArtwork").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
     private val inFlightUrls = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var lastArtworkFetchTimestamp = 0L
 
@@ -81,6 +91,12 @@ object BackgroundMediaController {
         if (url.isBlank()) return null
         return synchronized(artworkCache) {
             artworkCache.get(url)
+        }
+    }
+
+    fun trimMemory() {
+        synchronized(artworkCache) {
+            artworkCache.evictAll()
         }
     }
 
@@ -1138,8 +1154,15 @@ class TabPersistenceService : Service() {
 
     override fun onDestroy() {
         try {
+            cancelMediaNotification()
+            mediaSession?.isActive = false
             mediaSession?.release()
             mediaSession = null
+            lastNotifiedArtworkBitmap = null
+            cachedFallbackArtwork?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            cachedFallbackArtwork = null
         } catch (_: Exception) {}
         super.onDestroy()
     }

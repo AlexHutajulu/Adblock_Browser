@@ -117,7 +117,9 @@ fun BrowserScreen(
     val isPipMode by viewModel.isPipMode.collectAsState()
     var lastBackPressTime by remember { mutableLongStateOf(0L) }
 
-    val activeTab = tabs.find { it.id == activeTabId } ?: tabs.firstOrNull() ?: BrowserTab()
+    val activeTab = remember(tabs, activeTabId) {
+        tabs.find { it.id == activeTabId } ?: tabs.firstOrNull() ?: BrowserTab()
+    }
     val isIncognito = activeTab.isPrivate
 
     val webViewPool = viewModel.webViewPool
@@ -234,8 +236,8 @@ fun BrowserScreen(
             webViewPool.remove(staleId)?.let { safeDestroyWebView(it) }
         }
 
-        // Allow a larger pool when Background Playback is enabled so switching tabs does not evict playing tabs.
-        val maxPoolSize = if (backgroundPlaybackEnabled) 12 else 4
+        // Keep pool bounded to prevent idle Chromium renderers from hogging RAM & battery (active & audio tabs are exempt).
+        val maxPoolSize = if (backgroundPlaybackEnabled) 6 else 4
         if (webViewPool.size > maxPoolSize) {
             val evictCandidates = synchronized(webViewPool) {
                 webViewPool.keys.filter { id ->
@@ -266,7 +268,7 @@ fun BrowserScreen(
     val anyAudioPlaying = remember(tabs) { tabs.any { it.isPlayingAudio } }
     var previousActiveTabId by remember { mutableStateOf(activeTabId) }
     var previousAppPaused by remember { mutableStateOf(isAppPaused) }
-    LaunchedEffect(activeTabId, isAppPaused, backgroundPlaybackEnabled, anyAudioPlaying) {
+    LaunchedEffect(activeTabId, isAppPaused, backgroundPlaybackEnabled, anyAudioPlaying, isPipMode) {
         val switchedAwayFromTabId = if (previousActiveTabId != activeTabId) previousActiveTabId else null
         val transitionedToAppBackground = !previousAppPaused && isAppPaused
         previousActiveTabId = activeTabId
@@ -275,8 +277,9 @@ fun BrowserScreen(
         val snapshot = synchronized(webViewPool) { webViewPool.entries.toList() }
         snapshot.forEach { (id, wv) ->
             val tabObj = tabs.find { it.id == id }
-            // Never pause WebViews while background playback is enabled or audio is active.
-            val keepAlive = backgroundPlaybackEnabled || (tabObj?.isPlayingAudio == true)
+            // Keep a background WebView awake ONLY if it is actively playing audio (with bg playback enabled) or in PiP.
+            val keepAlive = (backgroundPlaybackEnabled && tabObj?.isPlayingAudio == true) ||
+                (isPipMode && id == activeTabId)
 
             if ((id == activeTabId && !isAppPaused) || keepAlive) {
                 try {
@@ -284,7 +287,7 @@ fun BrowserScreen(
                     wv.resumeTimers()
                     val isTransitioningToBg = id == switchedAwayFromTabId ||
                         (transitionedToAppBackground && id == activeTabId)
-                    if (backgroundPlaybackEnabled && isTransitioningToBg) {
+                    if (backgroundPlaybackEnabled && tabObj?.isPlayingAudio == true && isTransitioningToBg) {
                         wv.evaluateJavascript(
                             com.example.ui.components.buildBackgroundTransitionResumeScript(),
                             null
@@ -298,11 +301,11 @@ fun BrowserScreen(
             }
         }
 
-        // Keep global WebView timers running if any tab must stay alive.
-        val shouldKeepTimersAlive = backgroundPlaybackEnabled || tabs.any { it.isPlayingAudio }
+        // Pause global WebView timers whenever the app is paused and no tab is actively playing media or in PiP.
+        val shouldKeepTimersAlive = (backgroundPlaybackEnabled && anyAudioPlaying) || isPipMode
         if (isAppPaused && !shouldKeepTimersAlive) {
             try {
-                webViewPool[activeTabId]?.pauseTimers()
+                (webViewPool[activeTabId] ?: snapshot.firstOrNull()?.second)?.pauseTimers()
             } catch (_: Throwable) {}
         }
     }
@@ -377,13 +380,7 @@ fun BrowserScreen(
 
     pendingPermissionRequest?.let { request ->
         val isIncognitoReq = request.isIncognito || activeTab.isPrivate
-        val permDialogSecurePolicy = if (allowScreenRecordingGlobal) {
-            androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-        } else if (isIncognitoReq || tabs.any { it.isPrivate }) {
-            androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-        } else {
-            androidx.compose.ui.window.SecureFlagPolicy.Inherit
-        }
+        val permDialogSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowScreenRecordingGlobal)
         AlertDialog(
             onDismissRequest = {
                 request.onDeny()
@@ -473,6 +470,9 @@ fun BrowserScreen(
     intentToOpen?.let { url ->
         AlertDialog(
             onDismissRequest = { viewModel.clearIntentToOpen() },
+            properties = DialogProperties(
+                securePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowScreenRecordingGlobal)
+            ),
             title = { Text(stringResource(R.string.dialog_external_app_title), fontWeight = FontWeight.SemiBold) },
             text = { Text(stringResource(R.string.dialog_external_app_body, url.take(180))) },
             confirmButton = {
@@ -1016,13 +1016,7 @@ fun BrowserScreen(
         val showLinkBlacklistDialog by viewModel.showLinkBlacklistDialog.collectAsState()
         val blacklistedLinks by viewModel.blacklistedLinks.collectAsState()
         if (showLinkBlacklistDialog) {
-            val blacklistSecurePolicy = if (allowScreenRecordingGlobal) {
-                androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-            } else if (activeTab.isPrivate || tabs.any { it.isPrivate }) {
-                androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-            } else {
-                androidx.compose.ui.window.SecureFlagPolicy.Inherit
-            }
+            val blacklistSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowScreenRecordingGlobal)
             LinkBlacklistDialog(
                 blacklistedLinks = blacklistedLinks,
                 onAddBlacklistedLink = { input, wholeDomain ->
@@ -2002,6 +1996,7 @@ fun TabletOrMobileToolbar(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
                         scrollState = overflowScrollState,
+                        properties = com.example.manager.rememberScreenCapturePopupProperties(),
                         modifier = Modifier
                             .widthIn(min = 260.dp, max = 320.dp)
                             .heightIn(max = maxMenuHeight)
@@ -2383,6 +2378,7 @@ fun TabletOrMobileToolbar(
         if (showClearBrowsingDataConfirm) {
             AlertDialog(
                 onDismissRequest = { showClearBrowsingDataConfirm = false },
+                properties = DialogProperties(securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()),
                 title = { Text(stringResource(R.string.dialog_clear_browsing_title), fontWeight = FontWeight.SemiBold) },
                 text = {
                     Text(stringResource(R.string.dialog_clear_browsing_body))
@@ -2792,7 +2788,8 @@ fun SidebarTabsPanel(
                             }
                             DropdownMenu(
                                 expanded = showRowMenu,
-                                onDismissRequest = { showRowMenu = false }
+                                onDismissRequest = { showRowMenu = false },
+                                properties = com.example.manager.rememberScreenCapturePopupProperties()
                             ) {
                                 DropdownMenuItem(
                                     text = {
@@ -2867,6 +2864,7 @@ fun SidebarBookmarksPanel(
     if (showClearBookmarksConfirm) {
         AlertDialog(
             onDismissRequest = { showClearBookmarksConfirm = false },
+            properties = DialogProperties(securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()),
             title = { Text(stringResource(R.string.dialog_clear_bookmarks_title), fontWeight = FontWeight.SemiBold) },
             text = { Text(stringResource(R.string.dialog_clear_bookmarks_body)) },
             confirmButton = {
@@ -3008,6 +3006,7 @@ fun SidebarHistoryPanel(
     if (showClearHistoryConfirm) {
         AlertDialog(
             onDismissRequest = { showClearHistoryConfirm = false },
+            properties = DialogProperties(securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()),
             title = { Text(stringResource(R.string.dialog_clear_history_title), fontWeight = FontWeight.SemiBold) },
             text = { Text(stringResource(R.string.dialog_clear_history_body)) },
             confirmButton = {
@@ -3194,15 +3193,10 @@ fun MobileTabsDialog(
         onDismissRequest = { viewModel.setTabsDialogVisible(false) },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            securePolicy = if (allowScreenRecording) {
-                androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-            } else if (showIncognitoTabs || incognitoCount > 0) {
-                androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-            } else {
-                androidx.compose.ui.window.SecureFlagPolicy.Inherit
-            }
+            securePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowScreenRecording)
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowScreenRecording)
         val bg = if (showIncognitoTabs) ChromeIncognitoBg else MaterialTheme.colorScheme.background
         val textPrimary = if (showIncognitoTabs) ChromeIncognitoText else MaterialTheme.colorScheme.onSurface
         val textSecondary = if (showIncognitoTabs) ChromeIncognitoSubtext else MaterialTheme.colorScheme.onSurfaceVariant
@@ -3341,7 +3335,8 @@ fun MobileTabsDialog(
                                 }
                                 DropdownMenu(
                                     expanded = showTabSwitcherMenu,
-                                    onDismissRequest = { showTabSwitcherMenu = false }
+                                    onDismissRequest = { showTabSwitcherMenu = false },
+                                    properties = com.example.manager.rememberScreenCapturePopupProperties(allowCapture = allowScreenRecording)
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.menu_new_tab)) },
@@ -3565,7 +3560,8 @@ fun MobileTabsDialog(
                                                 }
                                                 DropdownMenu(
                                                     expanded = showCardMenu,
-                                                    onDismissRequest = { showCardMenu = false }
+                                                    onDismissRequest = { showCardMenu = false },
+                                                    properties = com.example.manager.rememberScreenCapturePopupProperties(allowCapture = allowScreenRecording)
                                                 ) {
                                                     DropdownMenuItem(
                                                         text = {
@@ -3769,6 +3765,7 @@ fun MobileBookmarksDialog(
     if (showClearBookmarksConfirm) {
         AlertDialog(
             onDismissRequest = { showClearBookmarksConfirm = false },
+            properties = DialogProperties(securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()),
             title = { Text(stringResource(R.string.dialog_clear_bookmarks_title), fontWeight = FontWeight.SemiBold) },
             text = { Text(stringResource(R.string.dialog_clear_bookmarks_body)) },
             confirmButton = {
@@ -3794,15 +3791,8 @@ fun MobileBookmarksDialog(
         )
     }
 
-    val bookmarksTabs by viewModel.tabs.collectAsState()
     val bookmarksAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val bookmarksSecurePolicy = if (bookmarksAllowCapture) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-    } else if (bookmarksTabs.any { it.isPrivate }) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-    } else {
-        androidx.compose.ui.window.SecureFlagPolicy.Inherit
-    }
+    val bookmarksSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(bookmarksAllowCapture)
 
     Dialog(
         onDismissRequest = { viewModel.setBookmarksVisible(false) },
@@ -3811,6 +3801,7 @@ fun MobileBookmarksDialog(
             securePolicy = bookmarksSecurePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(bookmarksAllowCapture)
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -3960,6 +3951,7 @@ fun MobileHistoryDialog(
     if (showClearHistoryConfirm) {
         AlertDialog(
             onDismissRequest = { showClearHistoryConfirm = false },
+            properties = DialogProperties(securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()),
             title = { Text(stringResource(R.string.dialog_clear_history_title), fontWeight = FontWeight.SemiBold) },
             text = { Text(stringResource(R.string.dialog_clear_history_body)) },
             confirmButton = {
@@ -3985,15 +3977,8 @@ fun MobileHistoryDialog(
         )
     }
 
-    val historyTabs by viewModel.tabs.collectAsState()
     val historyAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val historySecurePolicy = if (historyAllowCapture) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-    } else if (historyTabs.any { it.isPrivate }) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-    } else {
-        androidx.compose.ui.window.SecureFlagPolicy.Inherit
-    }
+    val historySecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(historyAllowCapture)
 
     Dialog(
         onDismissRequest = { viewModel.setHistoryVisible(false) },
@@ -4002,6 +3987,7 @@ fun MobileHistoryDialog(
             securePolicy = historySecurePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(historyAllowCapture)
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -4072,6 +4058,9 @@ fun MobileHistoryDialog(
                         }
                     }
                 } else {
+                    val historyDateFormatter = remember {
+                        SimpleDateFormat("HH:mm · MMM d", Locale.getDefault())
+                    }
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -4118,8 +4107,8 @@ fun MobileHistoryDialog(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        val dateStr = remember(record.timestamp) {
-                                            SimpleDateFormat("HH:mm · MMM d", Locale.getDefault()).format(Date(record.timestamp))
+                                        val dateStr = remember(record.timestamp, historyDateFormatter) {
+                                            historyDateFormatter.format(Date(record.timestamp))
                                         }
                                         Text(
                                             text = dateStr,
@@ -5310,6 +5299,7 @@ fun DesktopToolbar(
                                 expanded = showDesktopOverflowMenu,
                                 onDismissRequest = { showDesktopOverflowMenu = false },
                                 scrollState = desktopOverflowScrollState,
+                                properties = com.example.manager.rememberScreenCapturePopupProperties(),
                                 modifier = Modifier
                                     .widthIn(min = 272.dp, max = 340.dp)
                                     .heightIn(max = maxDesktopMenuHeight)
@@ -5945,6 +5935,7 @@ fun DesktopBookmarkBar(
 
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
+            properties = DialogProperties(securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()),
             title = { Text(stringResource(R.string.quick_link_add)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -6004,6 +5995,7 @@ fun DesktopBookmarkBar(
 
         AlertDialog(
             onDismissRequest = { editingLink = null },
+            properties = DialogProperties(securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()),
             title = { Text(stringResource(R.string.quick_link_edit)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -6116,15 +6108,8 @@ fun WebGuardShieldDialog(
     val adCount = blockedLogs.count { it.type == "Ad" }
     val trackerCount = blockedLogs.count { it.type == "Tracker" }
     val popupCount = blockedLogs.count { it.type == "Popup" }
-    val shieldTabs by viewModel.tabs.collectAsState()
     val shieldAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val shieldSecurePolicy = if (shieldAllowCapture) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-    } else if (activeTab.isPrivate || shieldTabs.any { it.isPrivate }) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-    } else {
-        androidx.compose.ui.window.SecureFlagPolicy.Inherit
-    }
+    val shieldSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(shieldAllowCapture)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -6133,6 +6118,7 @@ fun WebGuardShieldDialog(
             securePolicy = shieldSecurePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(shieldAllowCapture)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -6673,16 +6659,8 @@ fun SecurityDashboardDialog(
     val trackerCookiesBlocked by viewModel?.trackerCookiesBlockedCount?.collectAsState() ?: remember { mutableLongStateOf(0L) }
     val fingerprintingBlocked by viewModel?.fingerprintingBlockedCount?.collectAsState() ?: remember { mutableLongStateOf(0L) }
     val privacyShieldMode by viewModel?.privacyShieldMode?.collectAsState() ?: remember { mutableStateOf(com.example.manager.PrivacyShieldMode.STANDARD) }
-    val tabs by viewModel?.tabs?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
-    val currentTab = tabs.find { it.id == activeTabId }
     val dashAllowCapture by viewModel?.allowScreenRecording?.collectAsState() ?: remember { mutableStateOf(false) }
-    val dashSecurePolicy = if (dashAllowCapture) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-    } else if (currentTab?.isPrivate == true || tabs.any { it.isPrivate }) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-    } else {
-        androidx.compose.ui.window.SecureFlagPolicy.Inherit
-    }
+    val dashSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(dashAllowCapture)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -6691,6 +6669,7 @@ fun SecurityDashboardDialog(
             securePolicy = dashSecurePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(dashAllowCapture)
         Box(
             modifier = Modifier
                 .fillMaxSize()

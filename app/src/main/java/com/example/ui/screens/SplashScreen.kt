@@ -88,14 +88,14 @@ fun SplashScreen(onTimeout: () -> Unit) {
         launch {
             contentAlpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
             )
         }
         loadProgress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 760, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
         )
-        delay(120)
+        delay(60)
         onTimeout()
     }
 

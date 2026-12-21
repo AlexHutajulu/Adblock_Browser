@@ -114,9 +114,22 @@ class MainActivity : AppCompatActivity() {
         super.attachBaseContext(contextToAttach)
     }
 
+    private fun currentAllowScreenCapture(): Boolean {
+        return if (::viewModel.isInitialized) {
+            viewModel.allowScreenRecording.value
+        } else {
+            com.example.manager.SettingsManager(this).allowScreenRecording
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         com.example.manager.FrameMetricsTelemetrySync.syncDisplayFrameState(this)
         super.onCreate(savedInstanceState)
+        val initialSettings = com.example.manager.SettingsManager(this)
+        com.example.manager.ScreenCaptureGuard.applyToActivity(
+            activity = this,
+            allowCapture = initialSettings.allowScreenRecording
+        )
         enableEdgeToEdge(
             statusBarStyle = androidx.activity.SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
@@ -130,7 +143,10 @@ class MainActivity : AppCompatActivity() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        com.example.manager.ScreenCaptureGuard.applyToActivity(
+            activity = this,
+            allowCapture = initialSettings.allowScreenRecording
+        )
 
         com.example.manager.SecurityGuardEngine.initSafeBrowsingIfSupported(applicationContext)
         // Always purge any orphaned disk-backed incognito WebView profile on cold start before attaching WebViews.
@@ -139,7 +155,6 @@ class MainActivity : AppCompatActivity() {
         // Must be installed before any WebView loads content.
         com.example.manager.AdBlockServiceWorker.install()
 
-        val initialSettings = com.example.manager.SettingsManager(this)
         val initialDnsLayerEnabled = initialSettings.adguardDnsLayerEnabled
         val initialDohProvider = initialSettings.dohProvider
         val initialCustomDohUrl = initialSettings.customDohUrl
@@ -147,12 +162,26 @@ class MainActivity : AppCompatActivity() {
         com.example.crypto.QuantumTlsHardening.setStrictTls13Mode(initialStrictQuantumTls)
         lifecycleScope.launch(Dispatchers.IO) {
             com.example.manager.FaviconStore.init(applicationContext)
+            if (!com.example.manager.FilterListManager.isLoaded()) {
+                try {
+                    com.example.manager.FilterListManager.loadRules(applicationContext)
+                } catch (_: Exception) {}
+            }
+            com.yourbrowser.adblock.AdguardDnsClient.init(applicationContext)
             com.yourbrowser.adblock.AdGuardDnsFilter.configureProvider(initialDohProvider, initialCustomDohUrl)
             com.yourbrowser.adblock.AdGuardDnsFilter.setEnabled(initialDnsLayerEnabled)
             com.example.crypto.QuantumKeyVault.initializeAndRefreshPosture(applicationContext)
         }
 
         viewModel = ViewModelProvider(this)[BrowserViewModel::class.java]
+        lifecycleScope.launch(Dispatchers.Main.immediate) {
+            viewModel.allowScreenRecording.collect { allowCapture ->
+                com.example.manager.ScreenCaptureGuard.applyToActivity(
+                    activity = this@MainActivity,
+                    allowCapture = allowCapture
+                )
+            }
+        }
         com.example.manager.AppLanguageManager.applyLocale(this, viewModel.appLanguage.value)
         if (savedInstanceState == null) {
             handleIncomingBrowserIntent(intent)
@@ -190,36 +219,13 @@ class MainActivity : AppCompatActivity() {
             val currentAccentPreset by viewModel.accentPreset.collectAsState()
             val currentDynamicColor by viewModel.dynamicColorEnabled.collectAsState()
             val allowScreenRecording by viewModel.allowScreenRecording.collectAsState()
-            val tabs by viewModel.tabs.collectAsState()
-            val activeTabId by viewModel.activeTabId.collectAsState()
-            val hasIncognitoTab = remember(tabs, activeTabId) {
-                tabs.any { it.isPrivate }
-            }
             val systemDark = isSystemInDarkTheme()
-            
-            LaunchedEffect(allowScreenRecording, hasIncognitoTab) {
-                // Enforce FLAG_SECURE whenever any incognito tab exists unless user explicitly allows screenshots.
-                val shouldBlockCapture = !BuildConfig.DEBUG &&
-                    hasIncognitoTab &&
-                    !allowScreenRecording
-                if (shouldBlockCapture) {
-                    window.setFlags(
-                        android.view.WindowManager.LayoutParams.FLAG_SECURE,
-                        android.view.WindowManager.LayoutParams.FLAG_SECURE
-                    )
-                } else {
-                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                }
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                    try {
-                        setRecentsScreenshotEnabled(!shouldBlockCapture)
-                    } catch (_: Throwable) {}
-                }
-                if (window.decorView.isAttachedToWindow) {
-                    try {
-                        windowManager.updateViewLayout(window.decorView, window.attributes)
-                    } catch (_: Throwable) {}
-                }
+
+            LaunchedEffect(allowScreenRecording) {
+                com.example.manager.ScreenCaptureGuard.applyToActivity(
+                    activity = this@MainActivity,
+                    allowCapture = allowScreenRecording
+                )
             }
 
             val isDarkTheme = when (currentTheme) {
@@ -230,7 +236,8 @@ class MainActivity : AppCompatActivity() {
 
             CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalConfiguration provides localizedConfig,
-                androidx.activity.compose.LocalActivityResultRegistryOwner provides this@MainActivity
+                androidx.activity.compose.LocalActivityResultRegistryOwner provides this@MainActivity,
+                com.example.manager.LocalAllowScreenCapture provides allowScreenRecording
             ) {
                 MyApplicationTheme(
                     darkTheme = isDarkTheme,
@@ -308,12 +315,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        com.example.manager.ScreenCaptureGuard.applyToActivity(this, currentAllowScreenCapture())
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            com.example.manager.ScreenCaptureGuard.applyToActivity(this, currentAllowScreenCapture())
+        }
+    }
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: android.content.res.Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         viewModel.setPipMode(isInPictureInPictureMode)
+        com.example.manager.ScreenCaptureGuard.applyToActivity(this, currentAllowScreenCapture())
     }
 
     override fun onUserLeaveHint() {
@@ -322,22 +342,38 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        val hasAudioTab = viewModel.tabs.value.any { it.isPlayingAudio } ||
-            com.example.manager.BackgroundMediaController.isPlaying
-        if (!viewModel.backgroundPlaybackEnabled.value && !viewModel.isPipMode.value && !hasAudioTab) {
+        val tabsSnapshot = viewModel.tabs.value
+        val activeTabId = viewModel.activeTabId.value
+        val playingTabIds = tabsSnapshot.filter { it.isPlayingAudio }.map { it.id }.toSet()
+        val hasAudioTab = playingTabIds.isNotEmpty() || com.example.manager.BackgroundMediaController.isPlaying
+        val bgPlaybackOn = viewModel.backgroundPlaybackEnabled.value
+        val inPip = viewModel.isPipMode.value
+        val keepAppAwakeForMedia = inPip || (bgPlaybackOn && hasAudioTab)
+
+        if (!keepAppAwakeForMedia) {
             viewModel.setAppPaused(true)
+            val pooled = synchronized(viewModel.webViewPool) { viewModel.webViewPool.values.toList() }
+            pooled.forEach { wv ->
+                try { wv.onPause() } catch (_: Exception) {}
+            }
+            try { pooled.firstOrNull()?.pauseTimers() } catch (_: Exception) {}
         } else {
             viewModel.setAppPaused(false)
-            val bgPlaybackOn = viewModel.backgroundPlaybackEnabled.value
-            viewModel.webViewPool.values.forEach { wv ->
+            val entries = synchronized(viewModel.webViewPool) { viewModel.webViewPool.entries.toList() }
+            entries.forEach { (tabId, wv) ->
+                val keepTabAlive = (bgPlaybackOn && tabId in playingTabIds) || (inPip && tabId == activeTabId)
                 try {
-                    wv.onResume()
-                    wv.resumeTimers()
-                    if (bgPlaybackOn && !viewModel.isPipMode.value) {
-                        wv.evaluateJavascript(
-                            com.example.ui.components.buildBackgroundTransitionResumeScript(),
-                            null
-                        )
+                    if (keepTabAlive) {
+                        wv.onResume()
+                        wv.resumeTimers()
+                        if (bgPlaybackOn && !inPip) {
+                            wv.evaluateJavascript(
+                                com.example.ui.components.buildBackgroundTransitionResumeScript(),
+                                null
+                            )
+                        }
+                    } else {
+                        wv.onPause()
                     }
                 } catch (_: Exception) {}
             }
@@ -359,23 +395,42 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         if (::viewModel.isInitialized) {
             viewModel.lockPasswordVault()
+            viewModel.flushTabPersistenceNow()
         }
-        val hasAudioTab = viewModel.tabs.value.any { it.isPlayingAudio } ||
-            com.example.manager.BackgroundMediaController.isPlaying
-        if (!viewModel.backgroundPlaybackEnabled.value && !viewModel.isPipMode.value && !hasAudioTab) {
+        val tabsSnapshot = viewModel.tabs.value
+        val activeTabId = viewModel.activeTabId.value
+        val playingTabIds = tabsSnapshot.filter { it.isPlayingAudio }.map { it.id }.toSet()
+        val hasAudioTab = playingTabIds.isNotEmpty() || com.example.manager.BackgroundMediaController.isPlaying
+        val bgPlaybackOn = viewModel.backgroundPlaybackEnabled.value
+        val inPip = viewModel.isPipMode.value
+        val keepAppAwakeForMedia = inPip || (bgPlaybackOn && hasAudioTab)
+
+        if (!keepAppAwakeForMedia) {
             viewModel.setAppPaused(true)
+            val pooled = synchronized(viewModel.webViewPool) { viewModel.webViewPool.values.toList() }
+            pooled.forEach { wv ->
+                try { wv.onPause() } catch (_: Exception) {}
+            }
+            try { pooled.firstOrNull()?.pauseTimers() } catch (_: Exception) {}
+            // Release native AudioEffect DSP handles while the browser is idle in background.
+            com.example.manager.DolbyMediaEngine.releaseNativeEffects()
         } else {
             viewModel.setAppPaused(false)
-            val bgPlaybackOn = viewModel.backgroundPlaybackEnabled.value
-            viewModel.webViewPool.values.forEach { wv ->
+            val entries = synchronized(viewModel.webViewPool) { viewModel.webViewPool.entries.toList() }
+            entries.forEach { (tabId, wv) ->
+                val keepTabAlive = (bgPlaybackOn && tabId in playingTabIds) || (inPip && tabId == activeTabId)
                 try {
-                    wv.onResume()
-                    wv.resumeTimers()
-                    if (bgPlaybackOn && !viewModel.isPipMode.value) {
-                        wv.evaluateJavascript(
-                            com.example.ui.components.buildBackgroundTransitionResumeScript(),
-                            null
-                        )
+                    if (keepTabAlive) {
+                        wv.onResume()
+                        wv.resumeTimers()
+                        if (bgPlaybackOn && !inPip) {
+                            wv.evaluateJavascript(
+                                com.example.ui.components.buildBackgroundTransitionResumeScript(),
+                                null
+                            )
+                        }
+                    } else {
+                        wv.onPause()
                     }
                 } catch (_: Exception) {}
             }
@@ -399,23 +454,37 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         com.example.manager.FrameMetricsTelemetrySync.syncDisplayFrameState(this)
+        com.example.manager.ScreenCaptureGuard.applyToActivity(this, currentAllowScreenCapture())
         viewModel.setAppPaused(false)
+        if (::viewModel.isInitialized && viewModel.dolbyAtmosEnabled.value) {
+            com.example.manager.DolbyMediaEngine.applyNativeDolbyAtmosState(
+                context = applicationContext,
+                enabled = true,
+                profile = viewModel.dolbyAtmosProfile.value
+            )
+        }
     }
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        com.example.manager.FaviconStore.trimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            com.example.manager.BackgroundMediaController.trimMemory()
+        }
         if (::viewModel.isInitialized &&
-            !viewModel.backgroundPlaybackEnabled.value &&
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
+            // Hibernate only idle non-audio tabs (active tab and audio-playing tabs are preserved).
             viewModel.requestHibernateInactiveTabs()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        if (::viewModel.isInitialized && !viewModel.backgroundPlaybackEnabled.value) {
+        com.example.manager.FaviconStore.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        com.example.manager.BackgroundMediaController.trimMemory()
+        if (::viewModel.isInitialized) {
             viewModel.requestHibernateInactiveTabs()
         }
     }
@@ -500,6 +569,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // Detach Activity context from pooled WebViews even during configuration changes to prevent Activity leaks.
+        try {
+            if (::viewModel.isInitialized) {
+                viewModel.exitVideoFullscreen()
+                val pooledSnapshot = synchronized(viewModel.webViewPool) {
+                    viewModel.webViewPool.values.toList()
+                }
+                pooledSnapshot.forEach { wv ->
+                    (wv.context as? android.content.MutableContextWrapper)?.let { wrapper ->
+                        wrapper.baseContext = applicationContext
+                    }
+                    (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                }
+            }
+        } catch (_: Exception) {}
+
         // Clear cookies only on a real finish, not on configuration changes.
         try {
             if (isFinishing && !isChangingConfigurations) {
@@ -513,6 +598,11 @@ class MainActivity : AppCompatActivity() {
                         wv.safeDestroy()
                     }
                 }
+                com.example.manager.DolbyMediaEngine.releaseNativeEffects()
+                com.example.manager.BackgroundMediaController.clearSession(
+                    context = applicationContext,
+                    onlyIfPrivate = false
+                )
                 com.example.manager.SecurityGuardEngine.purgeIncognitoWebViewProfile()
                 val settingsManager = com.example.manager.SettingsManager(this)
                 if (settingsManager.clearCookiesOnExit) {

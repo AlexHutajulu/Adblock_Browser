@@ -33,6 +33,7 @@ class AdBlockWebViewClient(
     private val currentMode            = AtomicReference(mode)
     private val trackerBlockingEnabled = AtomicBoolean(true)
     private val trackerActiveWhenOff   = AtomicBoolean(false)
+    private val dnsActiveWhenOff       = AtomicBoolean(false)
     private val streamingBoostEnabled  = AtomicBoolean(false)
     private val pageUrl                = AtomicReference("")
     private val whitelisted            = CopyOnWriteArraySet<String>()
@@ -54,14 +55,16 @@ class AdBlockWebViewClient(
         trackerEnabled: Boolean,
         streamBoost: Boolean,
         pgHost: String,
-        rawUrl: String
+        rawUrl: String,
+        dnsEnabled: Boolean = AdGuardDnsFilter.isEnabled(),
+        dnsEpoch: Int = AdGuardDnsFilter.configEpoch()
     ): String {
         val boundedUrl = if (rawUrl.length <= 512) {
             rawUrl
         } else {
             rawUrl.substring(0, 384) + "#" + rawUrl.hashCode().toUInt().toString(16)
         }
-        return "$modeOrdinal|$trackerEnabled|$streamBoost|$pgHost|$boundedUrl"
+        return "$modeOrdinal|$trackerEnabled|$streamBoost|$dnsEnabled|$dnsEpoch|$pgHost|$boundedUrl"
     }
 
     init {
@@ -96,6 +99,12 @@ class AdBlockWebViewClient(
     }
 
     fun isTrackerBlockingEnabled(): Boolean = trackerBlockingEnabled.get()
+
+    fun setDnsActiveWhenAdBlockOff(active: Boolean) {
+        if (dnsActiveWhenOff.getAndSet(active) != active) {
+            evictCaches()
+        }
+    }
 
     fun setStreamingBoostEnabled(enabled: Boolean) {
         if (streamingBoostEnabled.getAndSet(enabled) != enabled) {
@@ -277,8 +286,10 @@ class AdBlockWebViewClient(
         val mode = currentMode.get()
         syncCleanAdEngineMode(mode)
         val trackerEnabled = trackerBlockingEnabled.get()
+        val dnsLayerActive = AdGuardDnsFilter.isEnabled()
         val trackerOnlyActive = (mode == PrivacyMode.OFF && trackerEnabled && trackerActiveWhenOff.get())
-        if (mode == PrivacyMode.OFF && !trackerOnlyActive) return null
+        val dnsOnlyActive = (mode == PrivacyMode.OFF && dnsLayerActive && dnsActiveWhenOff.get())
+        if (mode == PrivacyMode.OFF && !trackerOnlyActive && !dnsOnlyActive) return null
         if (request.isForMainFrame) return null
 
         val uri    = request.url ?: return null
@@ -308,7 +319,8 @@ class AdBlockWebViewClient(
             com.example.manager.SiteDomainPolicy.isSameSite(reqHost, pgHost)) || isProxiedSameSiteImage
 
         val streamBoost = streamingBoostEnabled.get()
-        val cacheKey = buildBoundedCacheKey(mode.ordinal, trackerEnabled, streamBoost, pgHost, rawUrl)
+        val dnsEpoch = AdGuardDnsFilter.configEpoch()
+        val cacheKey = buildBoundedCacheKey(mode.ordinal, trackerEnabled, streamBoost, pgHost, rawUrl, dnsLayerActive, dnsEpoch)
         cache.get(cacheKey)?.let { cachedReason ->
             return if (cachedReason == "ALLOW") {
                 null
@@ -322,20 +334,29 @@ class AdBlockWebViewClient(
             }
         }
 
-        var reason = checkRules(reqHost, pgHost, lower, mode, trackerEnabled, streamBoost, resType, isFirstParty)
+        var reason = if (mode != PrivacyMode.OFF || trackerOnlyActive) {
+            checkRules(reqHost, pgHost, lower, mode, trackerEnabled, streamBoost, resType, isFirstParty)
+        } else {
+            null
+        }
 
-        // Non-blocking AdGuard DNS check for third-party requests; never override allow rules or media/thumbnails in Balanced mode.
-        if (reason == null && !isFirstParty && mode != PrivacyMode.OFF) {
+        // Non-blocking DoH DNS filter check for third-party requests (runs even if AdBlock mode is OFF when DNS layer is enabled).
+        var dnsVerdictPending = false
+        if (reason == null && !isFirstParty && dnsLayerActive) {
             val explicitlyAllowed = com.example.manager.FilterListManager.getCachedRules()
                 ?.ruleSet?.matchesAllowRule(lower, pgHost, resType) == true
             val protectBalancedMedia = (mode == PrivacyMode.BALANCED || streamBoost) && resType.isMediaFamily
             val protectBalancedContentImage = mode == PrivacyMode.BALANCED &&
                 resType == com.example.manager.AbpRuleEngine.ResourceType.IMAGE &&
                 com.example.manager.AbpRuleEngine.isLikelyContentImagePath(lower)
-            if (!explicitlyAllowed && !protectBalancedMedia && !protectBalancedContentImage &&
-                AdGuardDnsFilter.isBlockedCached(reqHost)
-            ) {
-                reason = "adguard-dns"
+            if (!explicitlyAllowed && !protectBalancedMedia && !protectBalancedContentImage) {
+                val cachedDnsVerdict = AdGuardDnsFilter.peekCachedVerdict(reqHost)
+                if (cachedDnsVerdict == true) {
+                    reason = "adguard-dns"
+                } else if (cachedDnsVerdict == null) {
+                    dnsVerdictPending = true
+                    AdGuardDnsFilter.prefetch(reqHost)
+                }
             }
         }
 
@@ -346,7 +367,8 @@ class AdBlockWebViewClient(
 
         val isBlocked = reason != null
         val isFiltersLoaded = com.example.manager.FilterListManager.isLoaded()
-        if (isBlocked || isFiltersLoaded) {
+        // Never cache "ALLOW" while a DoH lookup for this host is still pending, or future requests would bypass DoH!
+        if (isBlocked || (isFiltersLoaded && !dnsVerdictPending)) {
             cache.put(cacheKey, reason ?: "ALLOW")
         }
 

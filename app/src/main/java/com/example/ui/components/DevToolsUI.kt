@@ -982,6 +982,9 @@ fun StorageInspector(tabId: String, state: DevToolsState, webView: WebView?, vie
     if (showGlobalWarning) {
         AlertDialog(
             onDismissRequest = { showGlobalWarning = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()
+            ),
             title = { Text(text = "Purge Global Databases") },
             text = { Text(text = "Are you absolutely sure you want to delete ALL local databases, cookies, and cache files globally across ALL websites? This action can only be undone by re-authenticating on all pages.") },
             confirmButton = {

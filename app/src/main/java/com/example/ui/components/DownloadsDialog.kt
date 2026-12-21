@@ -92,14 +92,21 @@ fun DownloadsDialog(
         }
     }
 
+    val allowScreenRecording by viewModel.allowScreenRecording.collectAsState()
+    val downloadsSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowScreenRecording)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(
+            securePolicy = downloadsSecurePolicy,
+            shouldDismissOnBackPress = true
+        ),
         containerColor = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowScreenRecording)
         Column(
             modifier = Modifier
                 .fillMaxWidth()

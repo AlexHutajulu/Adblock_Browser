@@ -64,6 +64,7 @@ fun QuantumBackupExportDialog(
             securePolicy = if (allowScreenRecording) SecureFlagPolicy.SecureOff else SecureFlagPolicy.SecureOn
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowScreenRecording)
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
@@ -221,6 +222,7 @@ fun QuantumBackupImportDialog(
             securePolicy = if (allowScreenRecording) SecureFlagPolicy.SecureOff else SecureFlagPolicy.SecureOn
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowScreenRecording)
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)

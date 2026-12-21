@@ -470,15 +470,8 @@ fun CustomJsStudioDialog(
         testOutput = null
     }
 
-    val studioTabs by viewModel.tabs.collectAsState()
     val studioAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val studioSecurePolicy = if (studioAllowCapture) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-    } else if (studioTabs.any { it.isPrivate }) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-    } else {
-        androidx.compose.ui.window.SecureFlagPolicy.Inherit
-    }
+    val studioSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(studioAllowCapture)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -487,6 +480,7 @@ fun CustomJsStudioDialog(
             securePolicy = studioSecurePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(studioAllowCapture)
         Scaffold(
             topBar = {
                 TopAppBar(

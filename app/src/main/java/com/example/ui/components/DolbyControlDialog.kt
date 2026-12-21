@@ -74,15 +74,8 @@ fun DolbyControlDialog(
     val visionMode by viewModel.dolbyVisionMode.collectAsState()
     val capabilities by viewModel.dolbyDeviceCapabilities.collectAsState()
 
-    val dolbyTabs by viewModel.tabs.collectAsState()
     val dolbyAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val dolbySecurePolicy = if (dolbyAllowCapture) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-    } else if (dolbyTabs.any { it.isPrivate }) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-    } else {
-        androidx.compose.ui.window.SecureFlagPolicy.Inherit
-    }
+    val dolbySecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(dolbyAllowCapture)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -92,6 +85,7 @@ fun DolbyControlDialog(
             securePolicy = dolbySecurePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(dolbyAllowCapture)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()

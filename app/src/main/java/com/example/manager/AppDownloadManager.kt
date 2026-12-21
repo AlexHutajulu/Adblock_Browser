@@ -113,7 +113,9 @@ class AppDownloadManager(
         val cleanCurrent = currentHost.lowercase().trim().removeSurrounding("[", "]").trimEnd('.')
         val cleanInitial = initialHost.lowercase().trim().removeSurrounding("[", "]").trimEnd('.')
         if (cleanCurrent.isEmpty() || cleanInitial.isEmpty()) return false
-        return cleanCurrent == cleanInitial || cleanCurrent.endsWith(".$cleanInitial")
+        if (cleanCurrent == cleanInitial) return true
+        return cleanCurrent.endsWith(".$cleanInitial") &&
+            SiteDomainPolicy.isSameSite(cleanCurrent, cleanInitial)
     }
 
     private val balancedDownloadHttpClient: okhttp3.OkHttpClient by lazy {

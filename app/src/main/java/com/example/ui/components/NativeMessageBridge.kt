@@ -37,6 +37,7 @@ object NativeMessageBridge {
     private val dispatchExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "AlexNativeBridge").apply { isDaemon = true }
     }
+    private val shimScriptHandlers = java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>()
 
     data class Call(
         val method: String,
@@ -243,7 +244,11 @@ object NativeMessageBridge {
     private fun installShim(webView: WebView) {
         if (isDocumentStartSupported()) {
             try {
-                WebViewCompat.addDocumentStartJavaScript(webView, SHIM_JS, ALLOWED_ORIGIN_RULES)
+                synchronized(shimScriptHandlers) {
+                    shimScriptHandlers.remove(webView)?.remove()
+                    val handler = WebViewCompat.addDocumentStartJavaScript(webView, SHIM_JS, ALLOWED_ORIGIN_RULES)
+                    shimScriptHandlers[webView] = handler
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Document-start shim failed: ${e.message}")
             }
@@ -290,6 +295,11 @@ object NativeMessageBridge {
     fun removeAll(webView: WebView) {
         safeRemove(webView, NATIVE_PORT)
         safeRemove(webView, DEVTOOLS_PORT)
+        try {
+            synchronized(shimScriptHandlers) {
+                shimScriptHandlers.remove(webView)?.remove()
+            }
+        } catch (_: Exception) {}
     }
 
     private fun safeRemove(webView: WebView, name: String) {

@@ -281,6 +281,7 @@ fun HomeScreen(
                         DropdownMenu(
                             expanded = showSearchEngineMenu,
                             onDismissRequest = { showSearchEngineMenu = false },
+                            properties = com.example.manager.rememberScreenCapturePopupProperties(),
                             modifier = Modifier.widthIn(min = 216.dp)
                         ) {
                             com.example.manager.SearchEngine.getAllEngines().forEach { engine ->

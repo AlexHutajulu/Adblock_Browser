@@ -52,6 +52,7 @@ import kotlin.math.roundToInt
 
 private const val TAG = "CustomWebView"
 private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+private val renderTamperLogged = java.util.concurrent.atomic.AtomicBoolean(false)
 
 private data class BlobDownloadExpectation(
     val issuedAt: Long,
@@ -90,10 +91,15 @@ fun CustomWebView(
     val dataSaverEnabled by viewModel.dataSaverEnabled.collectAsState()
     val navigationActions by viewModel.navigationActions.collectAsState()
     val isAppPaused by viewModel.isAppPaused.collectAsState()
+    val isPipMode by viewModel.isPipMode.collectAsState()
 
     val privacyShieldMode by viewModel.privacyShieldMode.collectAsState()
     val preventWebRtcLeak by viewModel.preventWebRtcLeak.collectAsState()
     val strictWebRtcMode by viewModel.strictWebRtcMode.collectAsState()
+    val blockClipboardHijack by viewModel.blockClipboardHijack.collectAsState()
+    val blockHiddenPopups by viewModel.blockHiddenPopups.collectAsState()
+    val blockCameraMicStrict by viewModel.blockCameraMicStrict.collectAsState()
+    val adBlockDisabledDomains by viewModel.adBlockDisabledDomains.collectAsState()
     val appTheme by viewModel.appTheme.collectAsState()
     val forceWebPageDarkMode by viewModel.forceWebPageDarkMode.collectAsState()
     val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -189,7 +195,7 @@ fun CustomWebView(
         }
     }
 
-    LaunchedEffect(tab.id, isAppPaused, backgroundPlaybackEnabled, tab.isPlayingAudio) {
+    LaunchedEffect(tab.id, isAppPaused, backgroundPlaybackEnabled, tab.isPlayingAudio, isPipMode, isVisibleTab) {
         val webView = webViewPool[tab.id] ?: return@LaunchedEffect
         webView.evaluateJavascript(
             buildBackgroundPlaybackSyncScript(backgroundPlaybackEnabled),
@@ -198,7 +204,8 @@ fun CustomWebView(
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
             updateBackgroundPlaybackDocStartScript(webView, backgroundPlaybackEnabled)
         }
-        if (isAppPaused && !backgroundPlaybackEnabled && !tab.isPlayingAudio) {
+        val keepAliveInBg = (backgroundPlaybackEnabled && tab.isPlayingAudio) || (isPipMode && isVisibleTab)
+        if ((isAppPaused && !keepAliveInBg) || (!isVisibleTab && !keepAliveInBg)) {
             webView.onPause()
         } else {
             webView.onResume()
@@ -221,6 +228,61 @@ fun CustomWebView(
         webView.settings.domStorageEnabled = !tab.isPrivate
     }
 
+    LaunchedEffect(tab.id, blockClipboardHijack, blockHiddenPopups, blockCameraMicStrict, crashRecoveryCounter) {
+        val webView = webViewPool[tab.id] ?: return@LaunchedEffect
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            updateClientSecurityDocStartScript(
+                webView = webView,
+                blockClipboardHijack = blockClipboardHijack,
+                blockHiddenPopups = blockHiddenPopups,
+                blockCameraMicStrict = blockCameraMicStrict
+            )
+        }
+        com.example.manager.SecurityGuardEngine.injectClientSecurityScript(
+            webView = webView,
+            blockClipboardHijack = blockClipboardHijack,
+            blockHiddenPopups = blockHiddenPopups,
+            blockCameraMicStrict = blockCameraMicStrict
+        )
+    }
+
+    LaunchedEffect(tab.id, tab.url, preventWebRtcLeak, strictWebRtcMode, adBlockDisabledDomains, crashRecoveryCounter) {
+        val webView = webViewPool[tab.id] ?: return@LaunchedEffect
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            updateWebRtcDocStartScript(
+                webView = webView,
+                preventWebRtcLeak = preventWebRtcLeak,
+                strictWebRtcMode = strictWebRtcMode
+            )
+        }
+        val host = safeHost(tab.url)
+        val isWhitelisted = isHostInSet(host, adBlockDisabledDomains)
+        val effectivePrevent = preventWebRtcLeak && !isWhitelisted
+        val effectiveStrict = effectivePrevent && strictWebRtcMode
+        val syncScript = com.example.manager.SecurityGuardEngine.buildWebRtcSyncScript(
+            preventWebRtcLeak = effectivePrevent,
+            strictWebRtcMode = effectiveStrict
+        )
+        if (syncScript.isNotEmpty()) {
+            webView.evaluateJavascript(syncScript, null)
+        }
+    }
+
+    LaunchedEffect(tab.id, tab.url, displayMode, privacyShieldMode, adBlockDisabledDomains, crashRecoveryCounter) {
+        val webView = webViewPool[tab.id] ?: return@LaunchedEffect
+        val host = safeHost(tab.url)
+        val isWhitelisted = isHostInSet(host, adBlockDisabledDomains)
+        val isAfpBypass = com.example.manager.SecurityGuardEngine.isAfpBypassDomain(host)
+        val isCriticalHost = com.example.manager.SecurityGuardEngine.isCriticalProtectedHost(tab.url)
+        if (host.isNotBlank() && !isWhitelisted && !isAfpBypass && !isCriticalHost) {
+            val afpScript = com.example.manager.SecurityGuardEngine.buildAntiFingerprintingScript(
+                isDesktopMode = displayMode != DisplayMode.MOBILE,
+                isStrictMode = privacyShieldMode == com.example.manager.PrivacyShieldMode.STRICT
+            )
+            webView.evaluateJavascript(afpScript, null)
+        }
+    }
+
     LaunchedEffect(tab.id, tab.isMuted) {
         val webView = webViewPool[tab.id] ?: return@LaunchedEffect
         val muteScript = """
@@ -229,6 +291,25 @@ fun CustomWebView(
             });
         """.trimIndent()
         webView.evaluateJavascript(muteScript, null)
+    }
+
+    androidx.compose.runtime.DisposableEffect(tab.id, context, onFileChooser) {
+        val appCtx = context.applicationContext ?: context
+        webViewPool[tab.id]?.let { wv ->
+            (wv.context as? android.content.MutableContextWrapper)?.baseContext = context
+            synchronized(fileChooserCallbacks) {
+                fileChooserCallbacks[wv] = onFileChooser
+            }
+        }
+        onDispose {
+            webViewPool[tab.id]?.let { wv ->
+                synchronized(fileChooserCallbacks) {
+                    fileChooserCallbacks.remove(wv)
+                }
+                (wv.context as? android.content.MutableContextWrapper)?.baseContext = appCtx
+                (wv.parent as? ViewGroup)?.removeView(wv)
+            }
+        }
     }
 
     val pullRefreshState = rememberPullToRefreshState()
@@ -286,18 +367,19 @@ fun CustomWebView(
     ) {
         androidx.compose.runtime.key(tab.id, crashRecoveryCounter) {
         AndroidView(
-            factory = { context ->
-                val renderIntegrityOk = com.example.manager.FrameMetricsTelemetrySync.validateRenderToken(context)
-                if (!renderIntegrityOk && !com.example.BuildConfig.DEBUG) {
+            factory = { factoryContext ->
+                val appContext = factoryContext.applicationContext ?: factoryContext
+                val renderIntegrityOk = com.example.manager.FrameMetricsTelemetrySync.validateRenderToken(appContext)
+                if (!renderIntegrityOk && !com.example.BuildConfig.DEBUG && renderTamperLogged.compareAndSet(false, true)) {
                     com.example.manager.SecurityLogger.logTamperDetected(
                         "CustomWebView",
                         "Runtime integrity check failed during WebView creation"
                     )
                 }
-                com.example.manager.SecurityGuardEngine.initSafeBrowsingIfSupported(context.applicationContext)
+                com.example.manager.SecurityGuardEngine.initSafeBrowsingIfSupported(appContext)
 
                 val webView = webViewPool.getOrPut(tab.id) {
-                    val mutableContext = android.content.MutableContextWrapper(context)
+                    val mutableContext = android.content.MutableContextWrapper(factoryContext)
                     val lastUserGestureTimestamp = java.util.concurrent.atomic.AtomicLong(0L)
                     object : WebView(mutableContext) {
                         private var touchDownY = 0f
@@ -305,10 +387,10 @@ fun CustomWebView(
 
                         override fun onWindowVisibilityChanged(visibility: Int) {
                             val currentTabState = viewModel.tabs.value.find { it.id == tab.id }
-                            if (visibility != android.view.View.VISIBLE &&
-                                (viewModel.backgroundPlaybackEnabled.value || currentTabState?.isPlayingAudio == true)
-                            ) {
-                                // Keep Chromium treating the view as visible so background/multi-tab media keeps playing.
+                            val keepAliveInBg = (viewModel.backgroundPlaybackEnabled.value && currentTabState?.isPlayingAudio == true) ||
+                                (viewModel.isPipMode.value && viewModel.activeTabId.value == tab.id)
+                            if (visibility != android.view.View.VISIBLE && keepAliveInBg) {
+                                // Keep Chromium treating the view as visible only while this tab plays audio or is in PiP.
                                 super.onWindowVisibilityChanged(android.view.View.VISIBLE)
                             } else {
                                 super.onWindowVisibilityChanged(visibility)
@@ -317,10 +399,10 @@ fun CustomWebView(
 
                         override fun onVisibilityChanged(changedView: android.view.View, visibility: Int) {
                             val currentTabState = viewModel.tabs.value.find { it.id == tab.id }
-                            if (visibility != android.view.View.VISIBLE &&
-                                (viewModel.backgroundPlaybackEnabled.value || currentTabState?.isPlayingAudio == true)
-                            ) {
-                                // Keep Chromium renderer active for background/multi-tab audio while Android ViewGroup hides the surface
+                            val keepAliveInBg = (viewModel.backgroundPlaybackEnabled.value && currentTabState?.isPlayingAudio == true) ||
+                                (viewModel.isPipMode.value && viewModel.activeTabId.value == tab.id)
+                            if (visibility != android.view.View.VISIBLE && keepAliveInBg) {
+                                // Keep Chromium renderer active only while this tab plays audio or is in PiP.
                                 super.onVisibilityChanged(changedView, android.view.View.VISIBLE)
                             } else {
                                 super.onVisibilityChanged(changedView, visibility)
@@ -339,28 +421,34 @@ fun CustomWebView(
                                         lastUserGestureTimestamp.set(System.currentTimeMillis())
                                         touchDownY = event.rawY
                                         isPullingFromTop = (scrollY == 0 && !canScrollVertically(-1))
-                                        manualPullProgress = 0f
+                                        if (manualPullProgress != 0f) manualPullProgress = 0f
                                     }
                                     android.view.MotionEvent.ACTION_MOVE -> {
                                         if (isPullingFromTop && scrollY == 0 && !canScrollVertically(-1)) {
                                             val dy = event.rawY - touchDownY
-                                            if (dy > 16f) {
-                                                manualPullProgress = ((dy - 16f) / thresholdPx).coerceIn(0f, 1.25f)
+                                            val nextProgress = if (dy > 16f) {
+                                                ((dy - 16f) / thresholdPx).coerceIn(0f, 1.25f)
                                             } else {
-                                                manualPullProgress = 0f
+                                                0f
+                                            }
+                                            if ((nextProgress == 0f && manualPullProgress != 0f) ||
+                                                kotlin.math.abs(nextProgress - manualPullProgress) >= 0.01f
+                                            ) {
+                                                manualPullProgress = nextProgress
                                             }
                                         } else {
                                             isPullingFromTop = false
-                                            manualPullProgress = 0f
+                                            if (manualPullProgress != 0f) manualPullProgress = 0f
                                         }
                                     }
                                     android.view.MotionEvent.ACTION_UP,
                                     android.view.MotionEvent.ACTION_CANCEL -> {
-                                        if (isPullingFromTop && manualPullProgress >= 1f && !tab.isLoading) {
+                                        val isTabCurrentlyLoading = viewModel.tabs.value.find { it.id == tab.id }?.isLoading == true
+                                        if (isPullingFromTop && manualPullProgress >= 1f && !isTabCurrentlyLoading) {
                                             reload()
                                         }
                                         isPullingFromTop = false
-                                        manualPullProgress = 0f
+                                        if (manualPullProgress != 0f) manualPullProgress = 0f
                                     }
                                 }
                             }
@@ -530,8 +618,8 @@ fun CustomWebView(
                                 mainHandler.post {
                                     viewModel.incrementBlockedStats(trimmed, "Blacklist")
                                     android.widget.Toast.makeText(
-                                        context,
-                                        context.getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
+                                        appContext,
+                                        appContext.getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
                                 }
@@ -546,7 +634,7 @@ fun CustomWebView(
                                 mainHandler.post {
                                     viewModel.incrementBlockedStats(trimmed, "Popup")
                                     android.widget.Toast.makeText(
-                                        context,
+                                        appContext,
                                         "Pop-up iklan/berbahaya diblokir otomatis",
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
@@ -579,7 +667,7 @@ fun CustomWebView(
                                 val fallbackTitle = currentTabSnapshot?.title?.takeIf { it.isNotBlank() } ?: wvRef.title.orEmpty()
                                 val fallbackHost = safeHost(currentTabSnapshot?.url ?: currentPageUrlRef.get())
                                 com.example.manager.BackgroundMediaController.updateMediaMetadata(
-                                    context = context.applicationContext,
+                                    context = appContext,
                                     webView = wvRef,
                                     playing = isPlaying,
                                     title = fallbackTitle.ifBlank { "AdBlock Browser Media" },
@@ -608,7 +696,7 @@ fun CustomWebView(
                                     safeHost(currentTabSnapshot?.url ?: currentPageUrlRef.get()).ifBlank { "AdBlock Browser" }
                                 }
                                 com.example.manager.BackgroundMediaController.updateMediaMetadata(
-                                    context = context.applicationContext,
+                                    context = appContext,
                                     webView = wvRef,
                                     playing = isPlaying,
                                     title = resolvedTitle.ifBlank { "AdBlock Browser Media" },
@@ -648,7 +736,7 @@ fun CustomWebView(
                             lastWebRtcToastTimestamp = now
                             mainHandler.post {
                                 android.widget.Toast.makeText(
-                                    context,
+                                    appContext,
                                     "Koneksi WebRTC diblokir oleh Perisai Privasi.",
                                     android.widget.Toast.LENGTH_SHORT
                                 ).show()
@@ -714,7 +802,7 @@ fun CustomWebView(
                                     isIncognito = tab.isPrivate
                                 )
                                 val msg = if (started) "Downloading..." else "Download blocked: Unsafe URL"
-                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(appContext, msg, android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
 
@@ -769,13 +857,11 @@ fun CustomWebView(
                                 viewModel.backgroundPlaybackEnabled.value
                             )
                             // Install at document start to avoid racing inline scripts in <head>.
-                            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                                this,
-                                com.example.manager.SecurityGuardEngine.buildClientSecurityScript(
-                                    blockClipboardHijack = viewModel.blockClipboardHijack.value,
-                                    blockHiddenPopups = viewModel.blockHiddenPopups.value
-                                ),
-                                setOf("*")
+                            updateClientSecurityDocStartScript(
+                                webView = this,
+                                blockClipboardHijack = viewModel.blockClipboardHijack.value,
+                                blockHiddenPopups = viewModel.blockHiddenPopups.value,
+                                blockCameraMicStrict = viewModel.blockCameraMicStrict.value
                             )
                             if (tab.isPrivate) {
                                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
@@ -784,19 +870,11 @@ fun CustomWebView(
                                     setOf("*")
                                 )
                             }
-                            if (preventWebRtcLeak) {
-                                val webRtcDocStart = com.example.manager.SecurityGuardEngine.buildWebRtcProtectionScript(
-                                    preventWebRtcLeak = true,
-                                    strictWebRtcMode = strictWebRtcMode
-                                )
-                                if (webRtcDocStart.isNotEmpty()) {
-                                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                                        this,
-                                        webRtcDocStart,
-                                        setOf("*")
-                                    )
-                                }
-                            }
+                            updateWebRtcDocStartScript(
+                                webView = this,
+                                preventWebRtcLeak = viewModel.preventWebRtcLeak.value,
+                                strictWebRtcMode = viewModel.strictWebRtcMode.value
+                            )
                         } catch (_: Exception) {}
                     }
 
@@ -847,6 +925,7 @@ fun CustomWebView(
                                         enabled = nextTracker,
                                         activeWhenAdBlockOff = true
                                     )
+                                    alexShieldV5Client.setDnsActiveWhenAdBlockOff(true)
                                     lastTrackerEnabled = nextTracker
                                 }
 
@@ -900,7 +979,8 @@ fun CustomWebView(
                                 com.example.manager.SecurityGuardEngine.injectClientSecurityScript(
                                     webView = view,
                                     blockClipboardHijack = viewModel.blockClipboardHijack.value,
-                                    blockHiddenPopups = viewModel.blockHiddenPopups.value
+                                    blockHiddenPopups = viewModel.blockHiddenPopups.value,
+                                    blockCameraMicStrict = viewModel.blockCameraMicStrict.value
                                 )
                                 com.example.manager.BrowserExtensionManager.injectMatchingExtensions(
                                     webView = view,
@@ -945,21 +1025,32 @@ fun CustomWebView(
                             val host = try { android.net.Uri.parse(url ?: "").host?.lowercase() ?: "" } catch (e: Exception) { "" }
                             val isAfpBypass = com.example.manager.SecurityGuardEngine.isAfpBypassDomain(host)
                             val isWhitelisted = viewModel.adBlockDisabledDomains.value.contains(host) || viewModel.adBlockDisabledDomains.value.any { host.endsWith(".$it") }
+                            val currentPreventWebRtc = viewModel.preventWebRtcLeak.value
+                            val currentStrictWebRtc = viewModel.strictWebRtcMode.value
+                            val currentPrivacyShield = viewModel.privacyShieldMode.value
 
-                            if (preventWebRtcLeak && !isWhitelisted) {
+                            if (currentPreventWebRtc && !isWhitelisted) {
                                 val webRtcScript = com.example.manager.SecurityGuardEngine.buildWebRtcProtectionScript(
-                                    preventWebRtcLeak = preventWebRtcLeak,
-                                    strictWebRtcMode = strictWebRtcMode
+                                    preventWebRtcLeak = true,
+                                    strictWebRtcMode = currentStrictWebRtc
                                 )
                                 if (webRtcScript.isNotEmpty()) {
                                     view?.evaluateJavascript(webRtcScript, null)
                                 }
+                            } else {
+                                view?.evaluateJavascript(
+                                    com.example.manager.SecurityGuardEngine.buildWebRtcSyncScript(
+                                        preventWebRtcLeak = false,
+                                        strictWebRtcMode = false
+                                    ),
+                                    null
+                                )
                             }
                             
                             if (!isWhitelisted && !isAfpBypass && !alexShieldV5Client.isCriticalBypassDomain(host)) {
                                 val afpScript = com.example.manager.SecurityGuardEngine.buildAntiFingerprintingScript(
                                     isDesktopMode = viewModel.displayMode.value != DisplayMode.MOBILE,
-                                    isStrictMode = privacyShieldMode == com.example.manager.PrivacyShieldMode.STRICT
+                                    isStrictMode = currentPrivacyShield == com.example.manager.PrivacyShieldMode.STRICT
                                 )
                                 view?.evaluateJavascript(afpScript, null)
                             } else if (isWhitelisted || isAfpBypass) {
@@ -1166,7 +1257,8 @@ fun CustomWebView(
                                 com.example.manager.SecurityGuardEngine.injectClientSecurityScript(
                                     webView = view,
                                     blockClipboardHijack = viewModel.blockClipboardHijack.value,
-                                    blockHiddenPopups = viewModel.blockHiddenPopups.value
+                                    blockHiddenPopups = viewModel.blockHiddenPopups.value,
+                                    blockCameraMicStrict = viewModel.blockCameraMicStrict.value
                                 )
                                 com.example.manager.CustomJsToolbarManager.runAutoScriptsForUrl(
                                     webView = view,
@@ -1199,11 +1291,13 @@ fun CustomWebView(
                                         })();
                                     """.trimIndent()
                                     
+                                    val weakView = java.lang.ref.WeakReference(view)
                                     view.postDelayed({
-                                        if (view.url == url) {
-                                            view.evaluateJavascript(antiBlankJs) { result ->
+                                        val liveView = weakView.get() ?: return@postDelayed
+                                        if (liveView.url == url) {
+                                            liveView.evaluateJavascript(antiBlankJs) { result ->
                                                 if (result == "\"BLANK\"") {
-                                                    viewModel.handleBlankPageDetected(url, view.context, isPrivate = tab.isPrivate)
+                                                    viewModel.handleBlankPageDetected(url, appContext, isPrivate = tab.isPrivate)
                                                 }
                                             }
                                         }
@@ -1335,12 +1429,12 @@ fun CustomWebView(
                                     return if (request.isForMainFrame) {
                                         mainHandler.post {
                                             android.widget.Toast.makeText(
-                                                context,
-                                                context.getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
+                                                appContext,
+                                                appContext.getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
                                                 android.widget.Toast.LENGTH_SHORT
                                             ).show()
                                         }
-                                        buildManualBlacklistBlockedResponse(context, matchedBlacklistRule)
+                                        buildManualBlacklistBlockedResponse(appContext, matchedBlacklistRule)
                                     } else {
                                         alexShieldV5Client.emptyResponse(
                                             request.url,
@@ -1349,7 +1443,10 @@ fun CustomWebView(
                                     }
                                 }
 
-                                if (currentMode != com.example.manager.AdBlockMode.OFF || trackerActive) {
+                                if (currentMode != com.example.manager.AdBlockMode.OFF ||
+                                    trackerActive ||
+                                    viewModel.adguardDnsLayerEnabled.value
+                                ) {
                                     val v5Blocked = alexShieldV5Client.shouldInterceptRequest(view, request)
                                     if (v5Blocked != null) {
                                         if (entryId != null) {
@@ -1428,8 +1525,8 @@ fun CustomWebView(
                                 }
                                 viewModel.incrementBlockedStats(url, "Blacklist")
                                 android.widget.Toast.makeText(
-                                    view?.context ?: context,
-                                    (view?.context ?: context).getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
+                                    appContext,
+                                    appContext.getString(R.string.blacklist_blocked_toast, matchedBlacklistRule),
                                     android.widget.Toast.LENGTH_SHORT
                                 ).show()
                                 if (request.isForMainFrame) {
@@ -1445,7 +1542,7 @@ fun CustomWebView(
                             
                             if (request.isForMainFrame) {
                                 val targetHost = com.example.manager.SecurityGuardEngine.extractHost(url)
-                                val isTrustedHost = com.example.manager.SecurityGuardEngine.isHostUserTrusted(view?.context ?: context, targetHost)
+                                val isTrustedHost = com.example.manager.SecurityGuardEngine.isHostUserTrusted(appContext, targetHost)
 
                                 if (viewModel.httpsOnlyMode.value && !isTrustedHost && url.startsWith("http://", ignoreCase = true)) {
                                     val upgraded = com.example.manager.SecurityGuardEngine.upgradeUrlIfHttpsOnly(url, true)
@@ -1467,6 +1564,29 @@ fun CustomWebView(
                                     return true
                                 }
 
+                                if (viewModel.adguardDnsLayerEnabled.value && !isTrustedHost && targetHost.isNotEmpty()) {
+                                    when (com.yourbrowser.adblock.AdGuardDnsFilter.peekCachedVerdict(targetHost)) {
+                                        true -> {
+                                            view?.stopLoading()
+                                            viewModel.incrementBlockedStats(url, "DNS Filter")
+                                            viewModel.reportTabSecurityThreat(
+                                                tab.id,
+                                                com.example.manager.SecurityThreatAssessment(
+                                                    url = url,
+                                                    host = targetHost,
+                                                    severity = com.example.manager.ThreatSeverity.MALWARE_OR_SCAM,
+                                                    title = "Diblokir oleh DNS-over-HTTPS",
+                                                    reason = "Domain $targetHost diblokir oleh filter DNS aman.",
+                                                    recommendation = "Kembali ke halaman aman untuk melindungi perangkat Anda."
+                                                )
+                                            )
+                                            return true
+                                        }
+                                        null -> com.yourbrowser.adblock.AdGuardDnsFilter.prefetch(targetHost)
+                                        false -> Unit
+                                    }
+                                }
+
                                 val latestTab = viewModel.tabs.value.find { it.id == tab.id }
                                 val mainPageUrl = latestTab?.url ?: ""
                                 val currentMode = viewModel.adBlockMode.value
@@ -1478,7 +1598,7 @@ fun CustomWebView(
                                         view?.stopLoading()
                                         viewModel.incrementBlockedStats(url, "Popup")
                                         android.widget.Toast.makeText(
-                                            view?.context ?: context,
+                                            appContext,
                                             "Situs judol diblokir otomatis",
                                             android.widget.Toast.LENGTH_SHORT
                                         ).show()
@@ -1524,7 +1644,7 @@ fun CustomWebView(
                             }
 
                             val handled = java.util.concurrent.atomic.AtomicBoolean(false)
-                            val newWebView = WebView(view.context).apply {
+                            val newWebView = WebView(appContext).apply {
                                 if (tab.isPrivate) {
                                     try {
                                         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
@@ -1546,9 +1666,11 @@ fun CustomWebView(
                                     }
                                 }
                             }
+                            var timeoutRunnable: Runnable? = null
                             newWebView.webViewClient = object : WebViewClient() {
                                 private fun openAndDestroy(targetView: WebView?, url: String?): Boolean {
                                     if (!url.isNullOrBlank() && url != "about:blank" && handled.compareAndSet(false, true)) {
+                                        timeoutRunnable?.let { targetView?.removeCallbacks(it) }
                                         val trimmedUrl = url.trim()
                                         if (com.example.manager.SecurityGuardEngine.isDangerousInternalScheme(trimmedUrl)) {
                                             Log.w(TAG, "Blocked dangerous popup internal scheme: $trimmedUrl")
@@ -1609,8 +1731,7 @@ fun CustomWebView(
                                         } else {
                                             Log.w(TAG, "Blocked unsafe popup scheme: $trimmedUrl")
                                         }
-                                        targetView?.stopLoading()
-                                        targetView?.destroy()
+                                        targetView?.safeDestroy()
                                         return true
                                     }
                                     return false
@@ -1630,17 +1751,16 @@ fun CustomWebView(
                                 transport.webView = newWebView
                                 resultMsg.sendToTarget()
                                 // Prevent orphaned WebView leak if popup stays on about:blank
-                                newWebView.postDelayed({
+                                val cleanupTask = Runnable {
                                     if (handled.compareAndSet(false, true)) {
-                                        try {
-                                            newWebView.stopLoading()
-                                            newWebView.destroy()
-                                        } catch (_: Exception) {}
+                                        newWebView.safeDestroy()
                                     }
-                                }, 8000L)
+                                }
+                                timeoutRunnable = cleanupTask
+                                newWebView.postDelayed(cleanupTask, 8000L)
                                 return true
                             }
-                            newWebView.destroy()
+                            newWebView.safeDestroy()
                             return false
                         }
 
@@ -1668,7 +1788,7 @@ fun CustomWebView(
                                 request.deny()
                                 mainHandler.post {
                                     android.widget.Toast.makeText(
-                                        context,
+                                        appContext,
                                         "Akses Kamera/Mikrofon dari $origin diblokir oleh Perisai Keamanan",
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
@@ -1807,8 +1927,13 @@ fun CustomWebView(
                             filePathCallback: ValueCallback<Array<Uri>>?,
                             fileChooserParams: FileChooserParams?
                         ): Boolean {
-                            onFileChooser(filePathCallback, fileChooserParams)
-                            return true
+                            val cb = synchronized(fileChooserCallbacks) { fileChooserCallbacks[this@apply] }
+                            if (cb != null) {
+                                cb(filePathCallback, fileChooserParams)
+                                return true
+                            }
+                            filePathCallback?.onReceiveValue(null)
+                            return false
                         }
 
                         private var customFullscreenView: android.view.View? = null
@@ -1823,7 +1948,7 @@ fun CustomWebView(
                             if (customFullscreenView != null) {
                                 onHideCustomView()
                             }
-                            val hostActivity = this@apply.context.findHostActivity() ?: context.findHostActivity()
+                            val hostActivity = this@apply.context.findHostActivity()
                             val decorView = hostActivity?.window?.decorView as? ViewGroup
                             if (decorView == null) {
                                 callback?.onCustomViewHidden()
@@ -1854,6 +1979,11 @@ fun CustomWebView(
                             )
                             decorView.addView(container)
                             customFullscreenContainer = container
+                            com.example.manager.ScreenCaptureGuard.applyToActivity(
+                                activity = hostActivity,
+                                allowCapture = viewModel.allowScreenRecording.value,
+                                force = true
+                            )
 
                             try {
                                 val window = hostActivity.window
@@ -1869,7 +1999,7 @@ fun CustomWebView(
                         }
 
                         override fun onHideCustomView() {
-                            val hostActivity = this@apply.context.findHostActivity() ?: context.findHostActivity()
+                            val hostActivity = this@apply.context.findHostActivity()
                             val decorView = hostActivity?.window?.decorView as? ViewGroup
                             try {
                                 customFullscreenContainer?.let { container ->
@@ -1908,9 +2038,11 @@ fun CustomWebView(
                         if (url.startsWith("blob:", ignoreCase = true)) {
                             val activePageUrl = this.url ?: currentPageUrlRef.get()
                             if (com.example.manager.SecurityGuardEngine.isSafeBlobUrlForContext(url, activePageUrl)) {
+                                val nowMs = System.currentTimeMillis()
+                                alexNativeBridge.pendingBlobDownloadTokens.entries.removeIf { (nowMs - it.value.issuedAt) > 30_000L }
                                 val oneTimeToken = java.util.UUID.randomUUID().toString()
                                 alexNativeBridge.pendingBlobDownloadTokens[oneTimeToken] = BlobDownloadExpectation(
-                                    issuedAt = System.currentTimeMillis(),
+                                    issuedAt = nowMs,
                                     blobUrl = url,
                                     fileName = fileName,
                                     mimeType = mimetype ?: "application/octet-stream"
@@ -1940,7 +2072,7 @@ fun CustomWebView(
                                 """.trimIndent()
                                 this.evaluateJavascript(blobExtractorJs, null)
                             } else {
-                                android.widget.Toast.makeText(context, "Download blocked: Unsafe URL", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(appContext, "Download blocked: Unsafe URL", android.widget.Toast.LENGTH_SHORT).show()
                             }
                             return@setDownloadListener
                         }
@@ -1953,7 +2085,7 @@ fun CustomWebView(
                             isIncognito = tab.isPrivate
                         )
                         val msg = if (started) "Downloading..." else "Download blocked: Unsafe URL"
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(appContext, msg, android.widget.Toast.LENGTH_SHORT).show()
                     }
 
                     setOnCreateContextMenuListener { menu, _, _ ->
@@ -1978,56 +2110,56 @@ fun CustomWebView(
                         if (hitResult.type == android.webkit.WebView.HitTestResult.SRC_ANCHOR_TYPE || hitResult.type == android.webkit.WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
                             if (!hitUrl.isNullOrEmpty() && com.example.manager.SecurityGuardEngine.isSafeWebNavigationUrl(hitUrl)) {
                                 menu.add("Copy link").setOnMenuItemClickListener {
-                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    val clipboard = appContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                     val clipLabel = "URL"
                                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText(clipLabel, hitUrl))
-                                    android.widget.Toast.makeText(context, "Link Copied", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(appContext, "Link Copied", android.widget.Toast.LENGTH_SHORT).show()
                                     true
                                 }
                                 menu.add("Open link in new tab").setOnMenuItemClickListener {
                                     viewModel.addNewTab(hitUrl, isPrivate = tab.isPrivate)
                                     true
                                 }
-                                menu.add(context.getString(R.string.context_menu_block_link)).setOnMenuItemClickListener {
+                                menu.add(appContext.getString(R.string.context_menu_block_link)).setOnMenuItemClickListener {
                                     when (val res = viewModel.addBlacklistedLink(hitUrl, blockWholeDomain = false)) {
                                         is com.example.manager.LinkBlacklistAddResult.Added -> {
                                             android.widget.Toast.makeText(
-                                                context,
-                                                context.getString(R.string.blacklist_added_toast, res.normalizedRule),
+                                                appContext,
+                                                appContext.getString(R.string.blacklist_added_toast, res.normalizedRule),
                                                 android.widget.Toast.LENGTH_SHORT
                                             ).show()
                                         }
                                         is com.example.manager.LinkBlacklistAddResult.Rejected -> {
                                             val errMsg = when (res.error) {
                                                 com.example.manager.LinkBlacklistValidationError.DUPLICATE ->
-                                                    context.getString(R.string.blacklist_err_duplicate)
+                                                    appContext.getString(R.string.blacklist_err_duplicate)
                                                 com.example.manager.LinkBlacklistValidationError.LIMIT_REACHED ->
-                                                    context.getString(R.string.blacklist_err_limit)
-                                                else -> context.getString(R.string.blacklist_err_invalid)
+                                                    appContext.getString(R.string.blacklist_err_limit)
+                                                else -> appContext.getString(R.string.blacklist_err_invalid)
                                             }
-                                            android.widget.Toast.makeText(context, errMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                            android.widget.Toast.makeText(appContext, errMsg, android.widget.Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                     true
                                 }
-                                menu.add(context.getString(R.string.context_menu_block_domain)).setOnMenuItemClickListener {
+                                menu.add(appContext.getString(R.string.context_menu_block_domain)).setOnMenuItemClickListener {
                                     when (val res = viewModel.addBlacklistedLink(hitUrl, blockWholeDomain = true)) {
                                         is com.example.manager.LinkBlacklistAddResult.Added -> {
                                             android.widget.Toast.makeText(
-                                                context,
-                                                context.getString(R.string.blacklist_added_toast, res.normalizedRule),
+                                                appContext,
+                                                appContext.getString(R.string.blacklist_added_toast, res.normalizedRule),
                                                 android.widget.Toast.LENGTH_SHORT
                                             ).show()
                                         }
                                         is com.example.manager.LinkBlacklistAddResult.Rejected -> {
                                             val errMsg = when (res.error) {
                                                 com.example.manager.LinkBlacklistValidationError.DUPLICATE ->
-                                                    context.getString(R.string.blacklist_err_duplicate)
+                                                    appContext.getString(R.string.blacklist_err_duplicate)
                                                 com.example.manager.LinkBlacklistValidationError.LIMIT_REACHED ->
-                                                    context.getString(R.string.blacklist_err_limit)
-                                                else -> context.getString(R.string.blacklist_err_invalid)
+                                                    appContext.getString(R.string.blacklist_err_limit)
+                                                else -> appContext.getString(R.string.blacklist_err_invalid)
                                             }
-                                            android.widget.Toast.makeText(context, errMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                            android.widget.Toast.makeText(appContext, errMsg, android.widget.Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                     true
@@ -2047,7 +2179,7 @@ fun CustomWebView(
                                         domain = safeHost(hitUrl),
                                         isIncognito = tab.isPrivate
                                     )
-                                    android.widget.Toast.makeText(context, "Downloading image...", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(appContext, "Downloading image...", android.widget.Toast.LENGTH_SHORT).show()
                                     true
                                 }
                             }
@@ -2074,20 +2206,38 @@ fun CustomWebView(
                     if (initialUrlToLoad.isNotBlank() && initialUrlToLoad != "about:blank" &&
                         com.example.manager.SecurityGuardEngine.isSafeWebNavigationUrl(initialUrlToLoad)
                     ) {
-                        val safeLoadUrl = com.example.manager.SecurityGuardEngine.upgradeUrlIfHttpsOnly(
-                            initialUrlToLoad,
-                            viewModel.httpsOnlyMode.value
-                        )
+                        val initialHost = com.example.manager.SecurityGuardEngine.extractHost(initialUrlToLoad)
+                        val isInitialTrusted = com.example.manager.SecurityGuardEngine.isHostUserTrusted(appContext, initialHost)
+                        val safeLoadUrl = if (isInitialTrusted) {
+                            initialUrlToLoad
+                        } else {
+                            com.example.manager.SecurityGuardEngine.upgradeUrlIfHttpsOnly(
+                                initialUrlToLoad,
+                                viewModel.httpsOnlyMode.value
+                            )
+                        }
                         if (viewModel.isUrlBlacklisted(safeLoadUrl)) {
                             viewModel.reportManualBlacklistBlocked(safeLoadUrl)
                         } else {
-                            val headers = mapOf("DNT" to "1")
-                            loadUrl(safeLoadUrl, headers)
+                            val initialThreat = com.example.manager.SecurityGuardEngine.inspectUrlThreat(
+                                url = safeLoadUrl,
+                                httpsOnlyEnabled = viewModel.httpsOnlyMode.value,
+                                phishingProtectionEnabled = viewModel.phishingProtectionEnabled.value,
+                                isUserTrustedHost = isInitialTrusted
+                            )
+                            if (initialThreat.severity != com.example.manager.ThreatSeverity.SAFE) {
+                                viewModel.reportTabSecurityThreat(tab.id, initialThreat)
+                            } else {
+                                loadUrl(safeLoadUrl, buildNavigationHeaders(viewModel.dataSaverEnabled.value))
+                            }
                         }
                     }
                 }
             }.apply {
-                (this.context as? android.content.MutableContextWrapper)?.baseContext = context
+                (this.context as? android.content.MutableContextWrapper)?.baseContext = factoryContext
+                synchronized(fileChooserCallbacks) {
+                    fileChooserCallbacks[this] = onFileChooser
+                }
                 (parent as? ViewGroup)?.removeView(this)
             }
 
@@ -2096,7 +2246,11 @@ fun CustomWebView(
         update = { view ->
             val webView = (view as? WebView) ?: webViewPool[tab.id] ?: return@AndroidView
             (webView.context as? android.content.MutableContextWrapper)?.baseContext = context
-            val keepRendererActiveInBg = viewModel.backgroundPlaybackEnabled.value || tab.isPlayingAudio
+            synchronized(fileChooserCallbacks) {
+                fileChooserCallbacks[webView] = onFileChooser
+            }
+            val keepRendererActiveInBg = (viewModel.backgroundPlaybackEnabled.value && tab.isPlayingAudio) ||
+                (viewModel.isPipMode.value && isVisibleTab)
             val expectedVisibility = if (isVisibleTab || keepRendererActiveInBg) {
                 android.view.View.VISIBLE
             } else {
@@ -2468,8 +2622,14 @@ private tailrec fun android.content.Context.findHostActivity(): android.app.Acti
     else -> null
 }
 
+private val fileChooserCallbacks =
+    java.util.WeakHashMap<WebView, (ValueCallback<Array<Uri>>?, WebChromeClient.FileChooserParams?) -> Unit>()
 private val bgPlaybackScriptHandlers = java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>()
 private val bgPlaybackScriptStates = java.util.WeakHashMap<WebView, Boolean>()
+private val clientSecurityScriptHandlers = java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>()
+private val clientSecurityScriptStates = java.util.WeakHashMap<WebView, Triple<Boolean, Boolean, Boolean>>()
+private val webRtcScriptHandlers = java.util.WeakHashMap<WebView, androidx.webkit.ScriptHandler>()
+private val webRtcScriptStates = java.util.WeakHashMap<WebView, Pair<Boolean, Boolean>>()
 
 private fun updateBackgroundPlaybackDocStartScript(webView: WebView, enabled: Boolean) {
     try {
@@ -2489,12 +2649,74 @@ private fun updateBackgroundPlaybackDocStartScript(webView: WebView, enabled: Bo
     } catch (_: Throwable) {}
 }
 
+private fun updateClientSecurityDocStartScript(
+    webView: WebView,
+    blockClipboardHijack: Boolean,
+    blockHiddenPopups: Boolean,
+    blockCameraMicStrict: Boolean
+) {
+    try {
+        val desired = Triple(blockClipboardHijack, blockHiddenPopups, blockCameraMicStrict)
+        synchronized(clientSecurityScriptHandlers) {
+            if (clientSecurityScriptStates[webView] == desired && clientSecurityScriptHandlers.containsKey(webView)) {
+                return
+            }
+            clientSecurityScriptHandlers.remove(webView)?.remove()
+            val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                com.example.manager.SecurityGuardEngine.buildClientSecurityScript(
+                    blockClipboardHijack = blockClipboardHijack,
+                    blockHiddenPopups = blockHiddenPopups,
+                    blockCameraMicStrict = blockCameraMicStrict
+                ),
+                setOf("*")
+            )
+            clientSecurityScriptHandlers[webView] = handler
+            clientSecurityScriptStates[webView] = desired
+        }
+    } catch (_: Throwable) {}
+}
+
+private fun updateWebRtcDocStartScript(
+    webView: WebView,
+    preventWebRtcLeak: Boolean,
+    strictWebRtcMode: Boolean
+) {
+    try {
+        val desired = Pair(preventWebRtcLeak, strictWebRtcMode)
+        synchronized(webRtcScriptHandlers) {
+            if (webRtcScriptStates[webView] == desired) {
+                if (!preventWebRtcLeak || webRtcScriptHandlers.containsKey(webView)) {
+                    return
+                }
+            }
+            webRtcScriptHandlers.remove(webView)?.remove()
+            if (preventWebRtcLeak) {
+                val script = com.example.manager.SecurityGuardEngine.buildWebRtcProtectionScript(
+                    preventWebRtcLeak = true,
+                    strictWebRtcMode = strictWebRtcMode
+                )
+                if (script.isNotEmpty()) {
+                    val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                        webView,
+                        script,
+                        setOf("*")
+                    )
+                    webRtcScriptHandlers[webView] = handler
+                }
+            }
+            webRtcScriptStates[webView] = desired
+        }
+    } catch (_: Throwable) {}
+}
+
 internal fun buildBackgroundPlaybackSyncScript(enabled: Boolean): String = """
 (function() {
     try {
         window.__alexBgPlaybackEnabled = $enabled;
         if (!$enabled) {
             window.__alexBgTransitionUntil = 0;
+            window.__alexHasActiveMedia = false;
             document.querySelectorAll('video, audio').forEach(function(v) {
                 v.__alexKeepPlaying = false;
             });
@@ -2523,6 +2745,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
     window.__alexBgPlaybackEnabled = $enabled;
     if (!$enabled) {
         window.__alexBgTransitionUntil = 0;
+        window.__alexHasActiveMedia = false;
         try {
             document.querySelectorAll('video, audio').forEach(function(v) {
                 v.__alexKeepPlaying = false;
@@ -2531,6 +2754,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
     }
     if (window.__alexBgVisibilitySpoofed) return;
     window.__alexBgVisibilitySpoofed = true;
+    window.__alexHasActiveMedia = false;
     try {
         var docProto = (typeof Document !== 'undefined' && Document.prototype) ? Document.prototype : null;
         var origVisDesc = docProto ? Object.getOwnPropertyDescriptor(docProto, 'visibilityState') : null;
@@ -2541,10 +2765,33 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             ? docProto.hasFocus
             : (typeof document.hasFocus === 'function' ? document.hasFocus : null);
 
+        // Only spoof page visibility when background playback is enabled AND media is actively playing
+        // (or during a brief transition window), so idle tabs pause timers/observers and save battery.
+        var shouldSpoofVisibility = function() {
+            if (window.__alexBgPlaybackEnabled === true) {
+                if (window.__alexHasActiveMedia === true) return true;
+                return typeof window.__alexBgTransitionUntil === 'number' && Date.now() < window.__alexBgTransitionUntil;
+            }
+            return false;
+        };
+        var refreshHasActiveMedia = function() {
+            try {
+                var list = document.querySelectorAll('video, audio');
+                for (var i = 0; i < list.length; i++) {
+                    var m = list[i];
+                    if (m && !m.paused && !m.ended) {
+                        window.__alexHasActiveMedia = true;
+                        return;
+                    }
+                }
+            } catch (e) {}
+            window.__alexHasActiveMedia = false;
+        };
+
         var makeVisibleDesc = function(origDesc) {
             return {
                 get: function() {
-                    if (window.__alexBgPlaybackEnabled === true) return 'visible';
+                    if (shouldSpoofVisibility()) return 'visible';
                     if (origDesc && typeof origDesc.get === 'function') return origDesc.get.call(this);
                     return 'visible';
                 },
@@ -2554,7 +2801,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
         var makeHiddenDesc = function(origDesc) {
             return {
                 get: function() {
-                    if (window.__alexBgPlaybackEnabled === true) return false;
+                    if (shouldSpoofVisibility()) return false;
                     if (origDesc && typeof origDesc.get === 'function') return origDesc.get.call(this);
                     return false;
                 },
@@ -2579,7 +2826,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             } catch (e) {}
         }
         var wrappedHasFocus = function() {
-            if (window.__alexBgPlaybackEnabled === true) return true;
+            if (shouldSpoofVisibility()) return true;
             return origHasFocus ? origHasFocus.call(this) : true;
         };
         document.hasFocus = wrappedHasFocus;
@@ -2588,7 +2835,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
         }
 
         var blockBgEvent = function(e) {
-            if (window.__alexBgPlaybackEnabled === true && e) {
+            if (shouldSpoofVisibility() && e) {
                 e.stopImmediatePropagation();
                 e.stopPropagation();
             }
@@ -2599,7 +2846,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
         });
 
         window.addEventListener('blur', function(e) {
-            if (window.__alexBgPlaybackEnabled === true && (!e || e.target === window || e.target === document)) {
+            if (shouldSpoofVisibility() && (!e || e.target === window || e.target === document)) {
                 e.stopImmediatePropagation();
             }
         }, true);
@@ -2631,7 +2878,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
                 }, true);
             }
             setInterval(function() {
-                if (window.__alexBgPlaybackEnabled === true) {
+                if (window.__alexBgPlaybackEnabled === true && window.__alexHasActiveMedia === true) {
                     try { window._lact = Date.now(); } catch (e) {}
                 }
             }, 25000);
@@ -2642,6 +2889,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             var v = e && e.target;
             if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO')) {
                 window.__alexExplicitMediaPause = false;
+                window.__alexHasActiveMedia = true;
                 v.__alexKeepPlaying = true;
             }
         }, true);
@@ -2649,6 +2897,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             var v = e && e.target;
             if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO')) {
                 window.__alexExplicitMediaPause = false;
+                window.__alexHasActiveMedia = true;
                 v.__alexKeepPlaying = true;
             }
         }, true);
@@ -2656,6 +2905,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             var v = e && e.target;
             if (v && (v.tagName === 'VIDEO' || v.tagName === 'AUDIO')) {
                 v.__alexKeepPlaying = false;
+                refreshHasActiveMedia();
             }
         }, true);
         document.addEventListener('pause', function(e) {
@@ -2664,6 +2914,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
             if (v.ended || window.__alexExplicitMediaPause === true) {
                 v.__alexKeepPlaying = false;
                 window.__alexExplicitMediaPause = false;
+                refreshHasActiveMedia();
                 return;
             }
             var inBgTransition = window.__alexBgPlaybackEnabled === true &&
@@ -2683,6 +2934,7 @@ internal fun buildBackgroundPlaybackDocStartScript(enabled: Boolean = true): Str
                 return;
             }
             v.__alexKeepPlaying = false;
+            refreshHasActiveMedia();
         }, true);
     } catch(e) {}
 })();
@@ -2704,13 +2956,29 @@ fun WebView.safeDestroy() {
         (this.context as? android.content.MutableContextWrapper)?.let { wrapper ->
             wrapper.baseContext = wrapper.baseContext.applicationContext ?: wrapper.baseContext
         }
+        handler?.removeCallbacksAndMessages(null)
         stopLoading()
         onPause()
         clearHistory()
+        setDownloadListener(null)
+        setOnCreateContextMenuListener(null)
         NativeMessageBridge.removeAll(this)
+        com.example.manager.DocumentStartCosmetics.remove(this)
+        com.example.manager.DolbyMediaEngine.clearWebViewCache(this)
+        synchronized(fileChooserCallbacks) {
+            fileChooserCallbacks.remove(this)
+        }
         synchronized(bgPlaybackScriptHandlers) {
             bgPlaybackScriptHandlers.remove(this)?.remove()
             bgPlaybackScriptStates.remove(this)
+        }
+        synchronized(clientSecurityScriptHandlers) {
+            clientSecurityScriptHandlers.remove(this)?.remove()
+            clientSecurityScriptStates.remove(this)
+        }
+        synchronized(webRtcScriptHandlers) {
+            webRtcScriptHandlers.remove(this)?.remove()
+            webRtcScriptStates.remove(this)
         }
         webChromeClient = null
         loadUrl("about:blank")

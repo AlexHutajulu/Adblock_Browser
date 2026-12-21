@@ -221,6 +221,7 @@ fun PasswordVaultDialog(
             securePolicy = vaultSecurePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowScreenRecording)
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -816,6 +817,7 @@ private fun PasswordEditorDialog(
             securePolicy = securePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(securePolicy == SecureFlagPolicy.SecureOff)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()

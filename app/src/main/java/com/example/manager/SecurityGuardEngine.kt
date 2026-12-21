@@ -475,9 +475,16 @@ object SecurityGuardEngine {
 
     fun buildClientSecurityScript(
         blockClipboardHijack: Boolean,
-        blockHiddenPopups: Boolean
+        blockHiddenPopups: Boolean,
+        blockCameraMicStrict: Boolean = false
     ): String = """
         (function() {
+            window.__alexBlockClipboardHijack = $blockClipboardHijack;
+            window.__alexBlockHiddenPopups = $blockHiddenPopups;
+            window.__alexBlockCamMicStrict = $blockCameraMicStrict;
+            if (window.__alexBlockCamMicStrict && typeof window.__alexStopActiveMediaTracks === 'function') {
+                try { window.__alexStopActiveMediaTracks(); } catch (e) {}
+            }
             if (window.__ChromeSecurityGuardInjected) return;
             window.__ChromeSecurityGuardInjected = true;
 
@@ -505,81 +512,154 @@ object SecurityGuardEngine {
                 return (Date.now() - lastUserInteraction) < 1500;
             }
 
-            // 4. Clipboard Hijack & Silent Read Protection
-            if ($blockClipboardHijack) {
-                try {
-                    if (navigator.clipboard) {
-                        navigator.clipboard.readText = function() {
+            // 4. Dynamic Clipboard Hijack & Silent Read Protection
+            try {
+                if (navigator.clipboard) {
+                    var origReadText = navigator.clipboard.readText ? navigator.clipboard.readText.bind(navigator.clipboard) : null;
+                    var origRead = navigator.clipboard.read ? navigator.clipboard.read.bind(navigator.clipboard) : null;
+                    var origWriteText = navigator.clipboard.writeText ? navigator.clipboard.writeText.bind(navigator.clipboard) : null;
+                    navigator.clipboard.readText = function() {
+                        if (window.__alexBlockClipboardHijack) {
                             return Promise.reject(new DOMException('Clipboard read blocked by Chrome Security Shield', 'NotAllowedError'));
-                        };
-                        navigator.clipboard.read = function() {
-                            return Promise.reject(new DOMException('Clipboard read blocked by Chrome Security Shield', 'NotAllowedError'));
-                        };
-                        var origWriteText = navigator.clipboard.writeText ? navigator.clipboard.writeText.bind(navigator.clipboard) : null;
-                        if (origWriteText) {
-                            navigator.clipboard.writeText = function(text) {
-                                if (!hasRecentUserGesture()) {
-                                    console.warn('[SecurityShield] Blocked silent clipboard write');
-                                    return Promise.resolve();
-                                }
-                                return origWriteText(text);
-                            };
                         }
-                    }
-                    var origExecCommand = document.execCommand ? document.execCommand.bind(document) : null;
-                    if (origExecCommand) {
-                        document.execCommand = function(cmd, showUI, val) {
-                            var c = String(cmd || '').toLowerCase();
-                            if ((c === 'copy' || c === 'cut' || c === 'paste') && !hasRecentUserGesture()) {
-                                console.warn('[SecurityShield] Blocked background execCommand: ' + c);
-                                return false;
-                            }
-                            return origExecCommand(cmd, showUI, val);
-                        };
-                    }
-                } catch (e) {}
-            }
-
-            // 5. Block hidden/background window.open popups & target="_blank" opener leaks while allowing user-initiated clicks
-            if ($blockHiddenPopups) {
-                try {
-                    var origOpen = window.open ? window.open.bind(window) : null;
-                    window.open = function(url, target, features) {
-                        var strUrl = String(url || '').trim();
-                        var lowerUrl = strUrl.toLowerCase();
-                        if (!hasRecentUserGesture() ||
-                            !strUrl ||
-                            lowerUrl === 'about:blank' ||
-                            lowerUrl.indexOf('javascript:') === 0 ||
-                            lowerUrl.indexOf('data:') === 0 ||
-                            lowerUrl.indexOf('vbscript:') === 0
-                        ) {
-                            console.warn('[SecurityShield] Blocked popup window to: ' + strUrl);
-                            return null;
-                        }
-                        if (!origOpen) return null;
-                        var safeFeatures = String(features || '');
-                        if (safeFeatures.indexOf('noopener') === -1) {
-                            safeFeatures = safeFeatures ? (safeFeatures + ',noopener,noreferrer') : 'noopener,noreferrer';
-                        }
-                        var win = origOpen(strUrl, target || '_blank', safeFeatures);
-                        try { if (win) win.opener = null; } catch (err) {}
-                        return win;
+                        return origReadText ? origReadText() : Promise.reject(new DOMException('Clipboard unavailable', 'NotAllowedError'));
                     };
-                } catch (e) {}
-            }
+                    navigator.clipboard.read = function() {
+                        if (window.__alexBlockClipboardHijack) {
+                            return Promise.reject(new DOMException('Clipboard read blocked by Chrome Security Shield', 'NotAllowedError'));
+                        }
+                        return origRead ? origRead() : Promise.reject(new DOMException('Clipboard unavailable', 'NotAllowedError'));
+                    };
+                    if (origWriteText) {
+                        navigator.clipboard.writeText = function(text) {
+                            if (window.__alexBlockClipboardHijack && !hasRecentUserGesture()) {
+                                console.warn('[SecurityShield] Blocked silent clipboard write');
+                                return Promise.resolve();
+                            }
+                            return origWriteText(text);
+                        };
+                    }
+                }
+                var origExecCommand = document.execCommand ? document.execCommand.bind(document) : null;
+                if (origExecCommand) {
+                    document.execCommand = function(cmd, showUI, val) {
+                        var c = String(cmd || '').toLowerCase();
+                        if (window.__alexBlockClipboardHijack && (c === 'copy' || c === 'cut' || c === 'paste') && !hasRecentUserGesture()) {
+                            console.warn('[SecurityShield] Blocked background execCommand: ' + c);
+                            return false;
+                        }
+                        return origExecCommand(cmd, showUI, val);
+                    };
+                }
+            } catch (e) {}
+
+            // 5. Dynamic hidden/background window.open popup guard & target="_blank" opener hardening
+            try {
+                var origOpen = window.open ? window.open.bind(window) : null;
+                window.open = function(url, target, features) {
+                    var strUrl = String(url || '').trim();
+                    var lowerUrl = strUrl.toLowerCase();
+                    if (window.__alexBlockHiddenPopups && (
+                        !hasRecentUserGesture() ||
+                        !strUrl ||
+                        lowerUrl === 'about:blank' ||
+                        lowerUrl.indexOf('javascript:') === 0 ||
+                        lowerUrl.indexOf('data:') === 0 ||
+                        lowerUrl.indexOf('vbscript:') === 0
+                    )) {
+                        console.warn('[SecurityShield] Blocked popup window to: ' + strUrl);
+                        return null;
+                    }
+                    if (!origOpen) return null;
+                    var safeFeatures = String(features || '');
+                    if (safeFeatures.indexOf('noopener') === -1) {
+                        safeFeatures = safeFeatures ? (safeFeatures + ',noopener,noreferrer') : 'noopener,noreferrer';
+                    }
+                    var win = origOpen(strUrl, target || '_blank', safeFeatures);
+                    try { if (win) win.opener = null; } catch (err) {}
+                    return win;
+                };
+            } catch (e) {}
+
+            // 6. Dynamic Strict Camera & Microphone Hardware Block (including stopping active MediaStream tracks)
+            try {
+                var activeCaptureStreams = [];
+                window.__alexStopActiveMediaTracks = function() {
+                    for (var i = 0; i < activeCaptureStreams.length; i++) {
+                        try {
+                            var s = activeCaptureStreams[i];
+                            if (s && typeof s.getTracks === 'function') {
+                                s.getTracks().forEach(function(t) {
+                                    try { t.stop(); } catch (err) {}
+                                });
+                            }
+                        } catch (err) {}
+                    }
+                    activeCaptureStreams = [];
+                };
+                if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+                    var origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+                    navigator.mediaDevices.getUserMedia = function(constraints) {
+                        var wantsCamOrMic = !constraints || !!constraints.video || !!constraints.audio;
+                        if (window.__alexBlockCamMicStrict && wantsCamOrMic) {
+                            return Promise.reject(new DOMException('Camera/Microphone blocked by Strict Security Shield', 'NotAllowedError'));
+                        }
+                        return origGetUserMedia(constraints).then(function(stream) {
+                            if (window.__alexBlockCamMicStrict) {
+                                try {
+                                    stream.getTracks().forEach(function(t) { try { t.stop(); } catch (err) {} });
+                                } catch (err) {}
+                                throw new DOMException('Camera/Microphone blocked by Strict Security Shield', 'NotAllowedError');
+                            }
+                            activeCaptureStreams.push(stream);
+                            if (activeCaptureStreams.length > 16) activeCaptureStreams.shift();
+                            return stream;
+                        });
+                    };
+                }
+                var legacyGum = navigator.getUserMedia || navigator.webkitGetUserMedia;
+                if (typeof legacyGum === 'function') {
+                    var boundLegacyGum = legacyGum.bind(navigator);
+                    var wrappedLegacyGum = function(constraints, successCb, errorCb) {
+                        var wantsCamOrMic = !constraints || !!constraints.video || !!constraints.audio;
+                        if (window.__alexBlockCamMicStrict && wantsCamOrMic) {
+                            if (typeof errorCb === 'function') {
+                                errorCb(new DOMException('Camera/Microphone blocked by Strict Security Shield', 'NotAllowedError'));
+                            }
+                            return;
+                        }
+                        return boundLegacyGum(constraints, function(stream) {
+                            if (window.__alexBlockCamMicStrict) {
+                                try {
+                                    stream.getTracks().forEach(function(t) { try { t.stop(); } catch (err) {} });
+                                } catch (err) {}
+                                if (typeof errorCb === 'function') {
+                                    errorCb(new DOMException('Camera/Microphone blocked by Strict Security Shield', 'NotAllowedError'));
+                                }
+                                return;
+                            }
+                            activeCaptureStreams.push(stream);
+                            if (activeCaptureStreams.length > 16) activeCaptureStreams.shift();
+                            if (typeof successCb === 'function') successCb(stream);
+                        }, errorCb);
+                    };
+                    if (navigator.getUserMedia) navigator.getUserMedia = wrappedLegacyGum;
+                    if (navigator.webkitGetUserMedia) navigator.webkitGetUserMedia = wrappedLegacyGum;
+                }
+            } catch (e) {}
         })();
     """.trimIndent()
 
     fun injectClientSecurityScript(
         webView: WebView?,
         blockClipboardHijack: Boolean,
-        blockHiddenPopups: Boolean
+        blockHiddenPopups: Boolean,
+        blockCameraMicStrict: Boolean = false
     ) {
         if (webView == null) return
         try {
             webView.evaluateJavascript(
-                buildClientSecurityScript(blockClipboardHijack, blockHiddenPopups),
+                buildClientSecurityScript(blockClipboardHijack, blockHiddenPopups, blockCameraMicStrict),
                 null
             )
         } catch (_: Exception) {}
@@ -649,12 +729,14 @@ object SecurityGuardEngine {
         val targetPlatform = if (isDesktopMode) "Linux x86_64" else "Linux armv81"
         val standardAfp = """
             (function() {
+                window.__alexAfpPlatform = '$targetPlatform';
+                window.__alexAfpStrict = $isStrictMode;
                 if (!window.__asStandardAfpInstalled) {
                     window.__asStandardAfpInstalled = true;
                     try {
                         Object.defineProperty(navigator, 'deviceMemory', { get: function() { return 8; }, configurable: true });
                         Object.defineProperty(navigator, 'hardwareConcurrency', { get: function() { return 4; }, configurable: true });
-                        Object.defineProperty(navigator, 'platform', { get: function() { return '$targetPlatform'; }, configurable: true });
+                        Object.defineProperty(navigator, 'platform', { get: function() { return window.__alexAfpPlatform || '$targetPlatform'; }, configurable: true });
                     } catch(e) {}
                 }
             })();
@@ -663,6 +745,7 @@ object SecurityGuardEngine {
 
         val strictAfp = """
             (function() {
+                window.__alexAfpStrict = true;
                 if (window.__asStrictAfpInstalled) return;
                 window.__asStrictAfpInstalled = true;
                 var hostSeed = (window.location && window.location.hostname ? window.location.hostname.length : 7) % 3 + 1;
@@ -674,8 +757,10 @@ object SecurityGuardEngine {
                         var origGetImageData = ctx.getImageData;
                         ctx.getImageData = function(x, y, w, h) {
                             var data = origGetImageData.call(this, x, y, w, h);
-                            for (var i = 0; i < data.data.length; i += 16) {
-                                data.data[i] = (data.data[i] ^ hostSeed) & 0xFF;
+                            if (window.__alexAfpStrict) {
+                                for (var i = 0; i < data.data.length; i += 16) {
+                                    data.data[i] = (data.data[i] ^ hostSeed) & 0xFF;
+                                }
                             }
                             return data;
                         };
@@ -689,7 +774,7 @@ object SecurityGuardEngine {
                         ac.prototype.createOscillator = function() {
                             var osc = origCreateOscillator.apply(this, arguments);
                             try {
-                                if (osc && osc.frequency && typeof osc.frequency.value === 'number') {
+                                if (window.__alexAfpStrict && osc && osc.frequency && typeof osc.frequency.value === 'number') {
                                     osc.frequency.value = osc.frequency.value + (hostSeed * 1e-7);
                                 }
                             } catch (e) {}
@@ -700,7 +785,7 @@ object SecurityGuardEngine {
                         var origGetChannelData = AudioBuffer.prototype.getChannelData;
                         AudioBuffer.prototype.getChannelData = function() {
                             var channelData = origGetChannelData.apply(this, arguments);
-                            if (channelData && !channelData.__asAudioNoised) {
+                            if (window.__alexAfpStrict && channelData && !channelData.__asAudioNoised) {
                                 try {
                                     Object.defineProperty(channelData, '__asAudioNoised', { value: true, enumerable: false });
                                     var noise = hostSeed * 1e-7;
@@ -1031,6 +1116,38 @@ object SecurityGuardEngine {
         return true
     }
 
+    fun buildWebRtcSyncScript(
+        preventWebRtcLeak: Boolean,
+        strictWebRtcMode: Boolean
+    ): String {
+        if (!preventWebRtcLeak) {
+            return """
+                (function() {
+                    window.__alexWebRtcMode = 'OFF';
+                    window.__AlexWebRtcStrictInstalled = false;
+                    window.__AlexWebRtcCompatInstalled = false;
+                    if (window.__alexOrigRTCPeerConnection) {
+                        try {
+                            Object.defineProperty(window, 'RTCPeerConnection', {
+                                value: window.__alexOrigRTCPeerConnection,
+                                writable: true,
+                                configurable: true
+                            });
+                        } catch (e) { window.RTCPeerConnection = window.__alexOrigRTCPeerConnection; }
+                        try {
+                            Object.defineProperty(window, 'webkitRTCPeerConnection', {
+                                value: window.__alexOrigWebkitRTCPeerConnection || window.__alexOrigRTCPeerConnection,
+                                writable: true,
+                                configurable: true
+                            });
+                        } catch (e) { window.webkitRTCPeerConnection = window.__alexOrigWebkitRTCPeerConnection || window.__alexOrigRTCPeerConnection; }
+                    }
+                })();
+            """.trimIndent()
+        }
+        return buildWebRtcProtectionScript(preventWebRtcLeak = true, strictWebRtcMode = strictWebRtcMode)
+    }
+
     fun buildWebRtcProtectionScript(
         preventWebRtcLeak: Boolean,
         strictWebRtcMode: Boolean
@@ -1039,6 +1156,14 @@ object SecurityGuardEngine {
         return if (strictWebRtcMode) {
             """
                 (function() {
+                    if (!window.__alexOrigRTCPeerConnection && window.RTCPeerConnection) {
+                        window.__alexOrigRTCPeerConnection = window.RTCPeerConnection;
+                    }
+                    if (!window.__alexOrigWebkitRTCPeerConnection && window.webkitRTCPeerConnection) {
+                        window.__alexOrigWebkitRTCPeerConnection = window.webkitRTCPeerConnection;
+                    }
+                    window.__alexWebRtcMode = 'STRICT';
+                    window.__AlexWebRtcCompatInstalled = false;
                     if (window.__AlexWebRtcStrictInstalled) return;
                     window.__AlexWebRtcStrictInstalled = true;
                     var blockedCtor = function() {
@@ -1050,19 +1175,27 @@ object SecurityGuardEngine {
                         throw new DOMException('WebRTC connection blocked by AdBlock Browser Strict Privacy Mode.', 'NotAllowedError');
                     };
                     try {
-                        Object.defineProperty(window, 'RTCPeerConnection', { value: blockedCtor, writable: false, configurable: false });
+                        Object.defineProperty(window, 'RTCPeerConnection', { value: blockedCtor, writable: false, configurable: true });
                     } catch (e) { window.RTCPeerConnection = blockedCtor; }
                     try {
-                        Object.defineProperty(window, 'webkitRTCPeerConnection', { value: blockedCtor, writable: false, configurable: false });
+                        Object.defineProperty(window, 'webkitRTCPeerConnection', { value: blockedCtor, writable: false, configurable: true });
                     } catch (e) { window.webkitRTCPeerConnection = blockedCtor; }
                 })();
             """.trimIndent()
         } else {
             """
                 (function() {
+                    if (!window.__alexOrigRTCPeerConnection && window.RTCPeerConnection) {
+                        window.__alexOrigRTCPeerConnection = window.RTCPeerConnection;
+                    }
+                    if (!window.__alexOrigWebkitRTCPeerConnection && window.webkitRTCPeerConnection) {
+                        window.__alexOrigWebkitRTCPeerConnection = window.webkitRTCPeerConnection;
+                    }
+                    window.__alexWebRtcMode = 'COMPAT';
+                    window.__AlexWebRtcStrictInstalled = false;
                     if (window.__AlexWebRtcCompatInstalled) return;
                     window.__AlexWebRtcCompatInstalled = true;
-                    var OrigPeerConnection = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+                    var OrigPeerConnection = window.__alexOrigRTCPeerConnection || window.__alexOrigWebkitRTCPeerConnection || window.RTCPeerConnection || window.webkitRTCPeerConnection;
                     if (!OrigPeerConnection) return;
 
                     var privateIpRegex = /(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\b(?:fe80|fc[0-9a-f]{2}|fd[0-9a-f]{2}):[0-9a-f:]+|\b::1\b|\btyp\s+host\b)/i;
@@ -1158,8 +1291,12 @@ object SecurityGuardEngine {
 
                     Object.setPrototypeOf(WrappedRTCPeerConnection, OrigPeerConnection);
                     WrappedRTCPeerConnection.prototype = OrigPeerConnection.prototype;
-                    window.RTCPeerConnection = WrappedRTCPeerConnection;
-                    window.webkitRTCPeerConnection = WrappedRTCPeerConnection;
+                    try {
+                        Object.defineProperty(window, 'RTCPeerConnection', { value: WrappedRTCPeerConnection, writable: true, configurable: true });
+                    } catch (e) { window.RTCPeerConnection = WrappedRTCPeerConnection; }
+                    try {
+                        Object.defineProperty(window, 'webkitRTCPeerConnection', { value: WrappedRTCPeerConnection, writable: true, configurable: true });
+                    } catch (e) { window.webkitRTCPeerConnection = WrappedRTCPeerConnection; }
                 })();
             """.trimIndent()
         }

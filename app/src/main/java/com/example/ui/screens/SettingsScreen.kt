@@ -382,11 +382,7 @@ fun SettingsScreen(
     }
 
     if (showLinkBlacklistDialog) {
-        val blacklistSecurePolicy = if (allowScreenRecording) {
-            androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-        } else {
-            androidx.compose.ui.window.SecureFlagPolicy.Inherit
-        }
+        val blacklistSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowScreenRecording)
         LinkBlacklistDialog(
             blacklistedLinks = blacklistedLinks,
             onAddBlacklistedLink = { input, wholeDomain ->
@@ -812,7 +808,10 @@ fun SettingsScreen(
                 subtitle = stringResource(R.string.pref_screen_recording_summary),
                 icon = Icons.Outlined.ScreenshotMonitor,
                 checked = allowScreenRecording,
-                onCheckedChange = { viewModel.setAllowScreenRecording(it) }
+                onCheckedChange = { enabled ->
+                    viewModel.setAllowScreenRecording(enabled)
+                    com.example.manager.ScreenCaptureGuard.applyToContext(context, allowCapture = enabled)
+                }
             )
         }
 
@@ -1627,6 +1626,9 @@ private fun <T> SingleChoiceSelectionDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()
+        ),
         shape = RoundedCornerShape(AdBlockRadius.lg),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = {
@@ -1699,6 +1701,9 @@ private fun ClearBrowsingDataDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()
+        ),
         title = {
             Text(
                 text = stringResource(R.string.menu_clear_browsing_data),
@@ -1801,6 +1806,9 @@ fun SitePermissionsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()
+        ),
         title = { Text(stringResource(R.string.pref_site_permissions_title), fontWeight = FontWeight.SemiBold) },
         text = {
             Column(

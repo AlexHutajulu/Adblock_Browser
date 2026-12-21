@@ -150,10 +150,12 @@ class SettingsManager(private val context: Context) {
         get() = prefs.getBoolean(KEY_BACKGROUND_PLAYBACK, true)
         set(value) = prefs.edit().putBoolean(KEY_BACKGROUND_PLAYBACK, value).apply()
 
-    // Defaults to false so incognito screens remain protected by FLAG_SECURE unless opted in.
+    // Defaults to false so the entire app remains protected by FLAG_SECURE unless explicitly allowed.
     var allowScreenRecording: Boolean
         get() = prefs.getBoolean(KEY_ALLOW_SCREEN_RECORDING, false)
-        set(value) = prefs.edit().putBoolean(KEY_ALLOW_SCREEN_RECORDING, value).apply()
+        set(value) {
+            prefs.edit().putBoolean(KEY_ALLOW_SCREEN_RECORDING, value).commit()
+        }
 
     var isInspectToolsEnabled: Boolean
         get() = prefs.getBoolean(KEY_INSPECT_TOOLS, false)

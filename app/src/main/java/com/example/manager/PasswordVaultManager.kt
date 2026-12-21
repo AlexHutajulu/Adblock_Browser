@@ -379,7 +379,8 @@ object PasswordVaultManager {
         secret: String,
         autoClearDelayMs: Long = CLIPBOARD_CLEAR_DELAY_MS
     ) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val appContext = context.applicationContext ?: context
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val clip = ClipData.newPlainText(label, secret)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             clip.description.extras = PersistableBundle().apply {

@@ -161,19 +161,13 @@ fun ChromeExtensionsHubDialog(
         selectedTab = 2
     }
 
-    val extHubTabs by viewModel.tabs.collectAsState()
     val extHubAllowCapture by viewModel.allowScreenRecording.collectAsState()
-    val extHubSecurePolicy = if (extHubAllowCapture) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOff
-    } else if (extHubTabs.any { it.isPrivate }) {
-        androidx.compose.ui.window.SecureFlagPolicy.SecureOn
-    } else {
-        androidx.compose.ui.window.SecureFlagPolicy.Inherit
-    }
+    val extHubSecurePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(extHubAllowCapture)
 
     activePopupExtension?.let { popupExt ->
         ExtensionPopupDialog(
             extension = popupExt,
+            allowScreenCapture = extHubAllowCapture,
             onDismiss = { activePopupExtension = null }
         )
     }
@@ -185,6 +179,7 @@ fun ChromeExtensionsHubDialog(
             securePolicy = extHubSecurePolicy
         )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(extHubAllowCapture)
         Surface(
             modifier = Modifier
                 .fillMaxSize()
@@ -1090,6 +1085,7 @@ fun ChromeWebStoreInstallBanner(
 @Composable
 fun ExtensionPopupDialog(
     extension: BrowserExtension,
+    allowScreenCapture: Boolean = com.example.manager.LocalAllowScreenCapture.current,
     onDismiss: () -> Unit
 ) {
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
@@ -1109,8 +1105,12 @@ fun ExtensionPopupDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowScreenCapture)
+        )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowScreenCapture)
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)

@@ -17,6 +17,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Supported DNS-over-HTTPS (DoH) upstream providers.
@@ -66,6 +67,7 @@ object AdGuardDnsFilter {
     internal const val MAX_CUSTOM_DOH_URL_LENGTH = 512
 
     private val enabled = AtomicBoolean(true)
+    private val configEpochCounter = AtomicInteger(0)
 
     @Volatile
     private var currentProvider: DohProvider = DohProvider.ADGUARD_DEFAULT
@@ -212,18 +214,37 @@ object AdGuardDnsFilter {
     }
 
     fun setEnabled(value: Boolean) {
-        if (enabled.getAndSet(value) != value && !value) {
-            clearCache()
+        if (enabled.getAndSet(value) != value) {
+            configEpochCounter.incrementAndGet()
+            if (!value) {
+                clearCache()
+            }
         }
     }
 
     fun isEnabled(): Boolean = enabled.get()
+
+    fun configEpoch(): Int = configEpochCounter.get()
+
+    /**
+     * Returns the cached DoH verdict without triggering network I/O:
+     * - `true` if upstream DoH sinkholed the host,
+     * - `false` if upstream DoH allowed the host (or filter is disabled / host is local),
+     * - `null` if the DoH verdict is not yet cached (lookup pending or never requested).
+     */
+    fun peekCachedVerdict(rawHost: String): Boolean? {
+        if (!enabled.get()) return false
+        val host = SiteDomainPolicy.normalizeHost(rawHost)
+        if (host.isEmpty() || isLocalOrLiteral(host)) return false
+        return synchronized(verdictCache) { verdictCache.get(host) }
+    }
 
     fun clearCache() {
         synchronized(verdictCache) {
             verdictCache.evictAll()
         }
         inFlight.clear()
+        configEpochCounter.incrementAndGet()
     }
 
     internal fun putCachedForTest(rawHost: String, blocked: Boolean) {

@@ -172,6 +172,7 @@ fun TabGroupAssignDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = com.example.manager.rememberScreenCaptureSecurePolicy()),
         icon = {
             Icon(
                 imageVector = Icons.Outlined.FolderOpen,
@@ -273,10 +274,15 @@ fun ReadingListDialog(
 
     val dateFormatter = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
 
+    val allowCapture = com.example.manager.LocalAllowScreenCapture.current
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowCapture)
+        )
     ) {
+        com.example.manager.EnforceDialogWindowCapturePolicy(allowCapture)
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)

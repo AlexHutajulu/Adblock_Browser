@@ -111,7 +111,10 @@ object BrowserExtensionManager {
                 (function() {
                     if (window.__extSponsorSkipActive) return 'SponsorBlock sudah berjalan aktif';
                     window.__extSponsorSkipActive = true;
+                    var pendingTimer = null;
                     function checkSkip() {
+                        pendingTimer = null;
+                        if (document.hidden) return;
                         try {
                             var skipSelectors = [
                                 '.ytp-ad-skip-button', '.ytp-ad-skip-button-modern',
@@ -132,7 +135,15 @@ object BrowserExtensionManager {
                             }
                         } catch (e) {}
                     }
-                    setInterval(checkSkip, 450);
+                    function scheduleCheck() {
+                        if (pendingTimer || document.hidden) return;
+                        pendingTimer = setTimeout(checkSkip, 400);
+                    }
+                    if (typeof MutationObserver === 'function' && document.documentElement) {
+                        new MutationObserver(scheduleCheck).observe(document.documentElement, { childList: true, subtree: true });
+                    }
+                    document.addEventListener('play', scheduleCheck, true);
+                    document.addEventListener('playing', scheduleCheck, true);
                     checkSkip();
                     return 'SponsorBlock & Auto-Skip: Aktif';
                 })();
@@ -390,20 +401,36 @@ object BrowserExtensionManager {
         )
     )
 
+    private const val KEY_LEGACY_MIGRATED_V2 = "__ext_legacy_migrated_v2__"
+
+    @Volatile
+    var isStoreTampered: Boolean = false
+        private set
+
+    private val quarantinedExtensionIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun isExtensionQuarantined(extensionId: String): Boolean =
+        quarantinedExtensionIds.contains(extensionId)
+
     private fun getSecurePrefs(context: Context): android.content.SharedPreferences {
         val encPrefs = EncryptedPreferencesManager.getPreferences(context)
-        val legacy = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (legacy.contains(KEY_EXTENSIONS_JSON) && !encPrefs.contains(KEY_EXTENSIONS_JSON)) {
-            try {
-                val legacyRaw = legacy.getString(KEY_EXTENSIONS_JSON, null)
-                val legacySeeded = legacy.getBoolean(KEY_SEEDED_DEFAULTS, false)
-                val editor = encPrefs.edit()
-                if (!legacyRaw.isNullOrBlank()) {
-                    editor.putString(KEY_EXTENSIONS_JSON, legacyRaw)
-                }
-                editor.putBoolean(KEY_SEEDED_DEFAULTS, legacySeeded).apply()
-                legacy.edit().clear().apply()
-            } catch (_: Exception) {}
+        if (!encPrefs.getBoolean(KEY_LEGACY_MIGRATED_V2, false)) {
+            val legacy = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (legacy.contains(KEY_EXTENSIONS_JSON) && !encPrefs.contains(KEY_EXTENSIONS_JSON)) {
+                try {
+                    val legacyRaw = legacy.getString(KEY_EXTENSIONS_JSON, null)
+                    val legacySeeded = legacy.getBoolean(KEY_SEEDED_DEFAULTS, false)
+                    val editor = encPrefs.edit()
+                    if (!legacyRaw.isNullOrBlank()) {
+                        editor.putString(KEY_EXTENSIONS_JSON, legacyRaw)
+                    }
+                    editor.putBoolean(KEY_SEEDED_DEFAULTS, legacySeeded)
+                    editor.putBoolean(KEY_LEGACY_MIGRATED_V2, true).commit()
+                    legacy.edit().clear().apply()
+                } catch (_: Exception) {}
+            } else {
+                encPrefs.edit().putBoolean(KEY_LEGACY_MIGRATED_V2, true).apply()
+            }
         }
         return encPrefs
     }
@@ -444,6 +471,9 @@ object BrowserExtensionManager {
             )
         }
 
+        isStoreTampered = signatureTampered
+        quarantinedExtensionIds.clear()
+
         var parsed = parseExtensionsJson(raw)
             .filter { it.id != "ext_fullscreen_kiwi_pro" && !it.name.equals("Full Screen Immersive Tool", ignoreCase = true) }
             .map { ext ->
@@ -459,6 +489,7 @@ object BrowserExtensionManager {
                         allowInPrivate = if (signatureTampered) false else ext.allowInPrivate
                     )
                 } else if (signatureTampered) {
+                    quarantinedExtensionIds.add(ext.id)
                     ext.copy(isEnabled = false, allowInPrivate = false)
                 } else {
                     ext
@@ -506,6 +537,8 @@ object BrowserExtensionManager {
             .putBoolean(KEY_SEEDED_DEFAULTS, true)
         if (!pqSig.isNullOrBlank()) {
             editor.putString(KEY_EXTENSIONS_PQ_SIG, pqSig)
+            isStoreTampered = false
+            quarantinedExtensionIds.clear()
         }
         editor.apply()
     }
@@ -1652,12 +1685,27 @@ object BrowserExtensionManager {
             return
         }
         val activeUrl = try { webView.url } catch (_: Throwable) { null }
-        if (extension.sourceType != ExtensionSourceType.BUILT_IN &&
-            !activeUrl.isNullOrBlank() &&
-            SecurityGuardEngine.isCriticalProtectedHost(activeUrl)
-        ) {
-            onResult?.invoke("Diblokir demi keamanan: ekstensi eksternal tidak diizinkan pada halaman perbankan/otentikasi sensitif")
-            return
+        if (extension.sourceType != ExtensionSourceType.BUILT_IN) {
+            if (isExtensionQuarantined(extension.id) && SettingsManager(webView.context).pqScriptSigningEnforced) {
+                SecurityLogger.logTamperDetected(
+                    TAG,
+                    "Blocked execution of PQ-quarantined extension: ${extension.id}"
+                )
+                onResult?.invoke("Diblokir: tanda tangan Post-Quantum ekstensi tidak valid (dikarantina)")
+                return
+            }
+            if (!com.example.BuildConfig.DEBUG && !FrameMetricsTelemetrySync.validateRenderToken(webView.context)) {
+                SecurityLogger.logTamperDetected(
+                    TAG,
+                    "Blocked third-party extension during failed APK runtime integrity check"
+                )
+                onResult?.invoke("Diblokir demi keamanan: verifikasi integritas runtime gagal")
+                return
+            }
+            if (!activeUrl.isNullOrBlank() && SecurityGuardEngine.isCriticalProtectedHost(activeUrl)) {
+                onResult?.invoke("Diblokir demi keamanan: ekstensi eksternal tidak diizinkan pada halaman perbankan/otentikasi sensitif")
+                return
+            }
         }
 
         try {
