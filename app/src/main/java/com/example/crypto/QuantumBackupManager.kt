@@ -264,7 +264,9 @@ object QuantumBackupManager {
                 val limit = minOf(pwArr.length(), MAX_PASSWORDS)
                 for (i in 0 until limit) {
                     val obj = pwArr.optJSONObject(i) ?: continue
-                    val origin = PasswordVaultManager.normalizeCredentialOrigin(obj.optString("origin", ""))
+                    val rawOrigin = obj.optString("origin", "").trim()
+                    if (SecurityGuardEngine.isDangerousInternalScheme(rawOrigin)) continue
+                    val origin = PasswordVaultManager.normalizeCredentialOrigin(rawOrigin)
                     val username = obj.optString("username", "").trim()
                     val password = obj.optString("password", "")
                     if (origin.isBlank() || !SecurityGuardEngine.isSafeWebNavigationUrl(origin) || username.isBlank() || password.isEmpty()) continue

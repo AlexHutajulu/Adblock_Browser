@@ -462,7 +462,11 @@ object PostQuantumCryptoEngine {
             ssMlkem = encapsulated.secret.copyOf()
             val ctMlkem = encapsulated.encapsulation.copyOf()
 
-            ephemeralX25519Priv.generateSecret(recipientX25519Pub, ssX25519, 0)
+            try {
+                ephemeralX25519Priv.generateSecret(recipientX25519Pub, ssX25519, 0)
+            } catch (e: IllegalStateException) {
+                throw SecurityException("Rejected degenerate all-zero X25519 shared secret", e)
+            }
             if (isAllZero(ssX25519)) {
                 throw SecurityException("Rejected degenerate all-zero X25519 shared secret")
             }
@@ -513,7 +517,11 @@ object PostQuantumCryptoEngine {
             val extractor = MLKEMExtractor(mlKemPrivParams)
             ssMlkem = extractor.extractSecret(mlKemCiphertext)
 
-            x25519PrivParams.generateSecret(ephemeralPubParams, ssX25519, 0)
+            try {
+                x25519PrivParams.generateSecret(ephemeralPubParams, ssX25519, 0)
+            } catch (e: IllegalStateException) {
+                throw SecurityException("Rejected degenerate all-zero X25519 shared secret", e)
+            }
             if (isAllZero(ssX25519)) {
                 throw SecurityException("Rejected degenerate all-zero X25519 shared secret")
             }

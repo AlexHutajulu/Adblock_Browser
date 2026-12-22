@@ -80,11 +80,23 @@ object PasswordVaultManager {
     fun normalizeCredentialOrigin(rawInput: String): String {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return ""
+        if (SecurityGuardEngine.isDangerousInternalScheme(trimmed)) return ""
+        val colonIdx = trimmed.indexOf(':')
+        if (colonIdx > 0 && !trimmed.contains("://")) {
+            val maybeScheme = trimmed.substring(0, colonIdx).lowercase()
+            if (maybeScheme.all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }) {
+                val afterColon = trimmed.substring(colonIdx + 1)
+                val isPort = afterColon.substringBefore('/').all { it.isDigit() } && afterColon.isNotEmpty()
+                if (!isPort && maybeScheme != "http" && maybeScheme != "https") {
+                    return ""
+                }
+            }
+        }
         return PermissionManager.normalizePermissionOrigin(trimmed)
             ?: if (!trimmed.contains("://")) {
-                PermissionManager.normalizePermissionOrigin("https://$trimmed") ?: trimmed.lowercase()
+                PermissionManager.normalizePermissionOrigin("https://$trimmed") ?: ""
             } else {
-                trimmed.lowercase()
+                ""
             }
     }
 
