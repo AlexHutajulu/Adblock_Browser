@@ -180,6 +180,8 @@ object FilterListManager {
             val firstByte = b[0].toInt() and 0xFF
             // Unique Local Address fc00::/7
             if ((firstByte and 0xFE) == 0xFC) return true
+            // Link-Local fe80::/10 (explicit byte guard in addition to InetAddress.isLinkLocalAddress)
+            if (firstByte == 0xFE && ((b[1].toInt() and 0xC0) == 0x80)) return true
             // Discard Prefix 100::/64 (RFC 6666)
             if (firstByte == 0x01 && (b[1].toInt() and 0xFF) == 0x00) return true
 

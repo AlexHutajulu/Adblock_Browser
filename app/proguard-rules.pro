@@ -27,6 +27,10 @@
 # Keep RenderConfigProvider manifest ContentProvider entrypoint
 -keep class com.example.manager.RenderConfigProvider { *; }
 
+# Keep SQLCipher native JNI bindings
+-keep class net.zetetic.** { *; }
+-dontwarn net.zetetic.**
+
 # Keep Post-Quantum Cryptography models and Bouncy Castle lightweight primitives
 -keep class com.example.crypto.** { *; }
 -dontwarn org.bouncycastle.**

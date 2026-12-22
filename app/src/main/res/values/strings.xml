@@ -239,7 +239,7 @@
     <string name="quantum_audit_chain_ok">Rantai Audit SHA3-512: Utuh (%1$d entri)</string>
     <string name="quantum_audit_chain_broken">Rantai Audit SHA3-512: Anomali terdeteksi</string>
     <string name="quantum_strict_tls_title">TLS 1.3 256-bit Ketat</string>
-    <string name="quantum_strict_tls_summary">Wajibkan cipher 256-bit untuk unduhan, ekstensi, dan DNS</string>
+    <string name="quantum_strict_tls_summary">Wajibkan TLS 1.3 cipher 256-bit AEAD pada OkHttp internal (unduhan, ekstensi, DoH). X25519MLKEM768/Kyber768 di WebView mengikuti versi System WebView dan server tujuan.</string>
     <string name="quantum_script_signing_title">Tanda Tangan Skrip ML-DSA-87</string>
     <string name="quantum_script_signing_summary">Karantina ekstensi atau JS jika tanda tangan tidak cocok</string>
     <string name="quantum_selftest_title">Uji Mandiri Kriptografi</string>

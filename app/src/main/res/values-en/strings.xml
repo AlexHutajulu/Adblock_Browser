@@ -239,7 +239,7 @@
     <string name="quantum_audit_chain_ok">SHA3-512 Audit Chain: Intact (%1$d entries)</string>
     <string name="quantum_audit_chain_broken">SHA3-512 Audit Chain: Anomaly detected</string>
     <string name="quantum_strict_tls_title">Strict 256-bit TLS 1.3</string>
-    <string name="quantum_strict_tls_summary">Require 256-bit ciphers for downloads, extensions, and DNS</string>
+    <string name="quantum_strict_tls_summary">Enforce TLS 1.3 256-bit AEAD ciphers on internal OkHttp clients (downloads, extensions, DoH). X25519MLKEM768/Kyber768 in WebView depends on System WebView version and target server.</string>
     <string name="quantum_script_signing_title">ML-DSA-87 Script Signing</string>
     <string name="quantum_script_signing_summary">Quarantine extensions or JS if signature fails</string>
     <string name="quantum_selftest_title">Crypto Self-Test</string>
