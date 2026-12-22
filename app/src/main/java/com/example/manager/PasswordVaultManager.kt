@@ -372,6 +372,9 @@ object PasswordVaultManager {
     /**
      * Copies a sensitive credential to the system clipboard, marking it sensitive on Android 13+
      * (suppressing visual preview) and scheduling automatic cleanup after [autoClearDelayMs].
+     *
+     * Note: auto-clear runs on [mainHandler] and is best-effort if the OS terminates the process
+     * before [autoClearDelayMs] elapses.
      */
     fun copySensitiveToClipboard(
         context: Context,

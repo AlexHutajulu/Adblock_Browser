@@ -180,7 +180,7 @@ class PasswordVaultTest {
             com.example.crypto.QuantumBackupManager.sealBackup(
                 payload = payload,
                 passphrase = "short".toCharArray(),
-                memoryKb = 4096,
+                memoryKb = 8192,
                 iterations = 1,
                 parallelism = 1
             )
@@ -193,7 +193,7 @@ class PasswordVaultTest {
         val sealed = com.example.crypto.QuantumBackupManager.sealBackup(
             payload = payload,
             passphrase = exportPass,
-            memoryKb = 4096,
+            memoryKb = 8192,
             iterations = 1,
             parallelism = 1
         )

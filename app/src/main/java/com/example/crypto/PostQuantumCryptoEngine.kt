@@ -395,10 +395,55 @@ object PostQuantumCryptoEngine {
         return HybridKemKeyPair(publicKey, privateKey)
     }
 
+    private const val ML_KEM_1024_PUBKEY_BYTES = 1568
+    private const val ML_KEM_1024_PRIVKEY_BYTES = 3168
+    private const val ML_DSA_87_PUBKEY_BYTES = 2592
+    private const val ML_DSA_87_PRIVKEY_BYTES = 4896
+
+    private fun validateKemPublicKeyLengths(pub: HybridKemPublicKey) {
+        if (pub.mlKemPublicKey.size != ML_KEM_1024_PUBKEY_BYTES) {
+            throw SecurityException("Invalid ML-KEM-1024 public key length: ${pub.mlKemPublicKey.size}")
+        }
+        if (pub.x25519PublicKey.size != X25519PublicKeyParameters.KEY_SIZE) {
+            throw SecurityException("Invalid X25519 public key length: ${pub.x25519PublicKey.size}")
+        }
+    }
+
+    private fun validateKemPrivateKeyLengths(priv: HybridKemPrivateKey) {
+        if (priv.mlKemPrivateKey.size != ML_KEM_1024_PRIVKEY_BYTES) {
+            throw SecurityException("Invalid ML-KEM-1024 private key length: ${priv.mlKemPrivateKey.size}")
+        }
+        if (priv.x25519PrivateKey.size != X25519PrivateKeyParameters.KEY_SIZE) {
+            throw SecurityException("Invalid X25519 private key length: ${priv.x25519PrivateKey.size}")
+        }
+        if (priv.x25519PublicKey.size != X25519PublicKeyParameters.KEY_SIZE) {
+            throw SecurityException("Invalid X25519 public key length: ${priv.x25519PublicKey.size}")
+        }
+    }
+
+    private fun validateSigningPublicKeyLengths(pub: HybridSigningPublicKey) {
+        if (pub.mlDsaPublicKey.size != ML_DSA_87_PUBKEY_BYTES) {
+            throw SecurityException("Invalid ML-DSA-87 public key length: ${pub.mlDsaPublicKey.size}")
+        }
+        if (pub.ed25519PublicKey.size != Ed25519PublicKeyParameters.KEY_SIZE) {
+            throw SecurityException("Invalid Ed25519 public key length: ${pub.ed25519PublicKey.size}")
+        }
+    }
+
+    private fun validateSigningPrivateKeyLengths(priv: HybridSigningPrivateKey) {
+        if (priv.mlDsaPrivateKey.size != ML_DSA_87_PRIVKEY_BYTES) {
+            throw SecurityException("Invalid ML-DSA-87 private key length: ${priv.mlDsaPrivateKey.size}")
+        }
+        if (priv.ed25519PrivateKey.size != Ed25519PrivateKeyParameters.KEY_SIZE) {
+            throw SecurityException("Invalid Ed25519 private key length: ${priv.ed25519PrivateKey.size}")
+        }
+    }
+
     fun hybridEncapsulate(
         recipientPublicKey: HybridKemPublicKey,
         domainContext: ByteArray = ByteArray(0)
     ): HybridKemEncapsulation {
+        validateKemPublicKeyLengths(recipientPublicKey)
         val mlKemPubParams = MLKEMPublicKeyParameters(
             MLKEMParameters.ml_kem_1024,
             recipientPublicKey.mlKemPublicKey
@@ -450,6 +495,10 @@ object PostQuantumCryptoEngine {
         ephemeralX25519PublicKey: ByteArray,
         domainContext: ByteArray = ByteArray(0)
     ): ByteArray {
+        validateKemPrivateKeyLengths(recipientPrivateKey)
+        if (ephemeralX25519PublicKey.size != X25519PublicKeyParameters.KEY_SIZE) {
+            throw SecurityException("Invalid ephemeral X25519 public key length: ${ephemeralX25519PublicKey.size}")
+        }
         val mlKemPrivParams = MLKEMPrivateKeyParameters(
             MLKEMParameters.ml_kem_1024,
             recipientPrivateKey.mlKemPrivateKey
@@ -553,6 +602,7 @@ object PostQuantumCryptoEngine {
         message: ByteArray,
         domainContext: ByteArray = ByteArray(0)
     ): HybridSignature {
+        validateSigningPrivateKeyLengths(privateKey)
         val boundInput = buildSignatureBinding(message, domainContext)
         val mlDsaPriv = MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_87, privateKey.mlDsaPrivateKey)
         val edPriv = Ed25519PrivateKeyParameters(privateKey.ed25519PrivateKey)
@@ -585,6 +635,7 @@ object PostQuantumCryptoEngine {
     ): Boolean {
         val boundInput = buildSignatureBinding(message, domainContext)
         return try {
+            validateSigningPublicKeyLengths(publicKey)
             val mlDsaPub = MLDSAPublicKeyParameters(MLDSAParameters.ml_dsa_87, publicKey.mlDsaPublicKey)
             val edPub = Ed25519PublicKeyParameters(publicKey.ed25519PublicKey)
 
@@ -630,13 +681,15 @@ object PostQuantumCryptoEngine {
 
         val aesKey = hkdfSha3_512(masterKeyMaterial, salt, AEAD_INNER_INFO + aad, 32)
         val xchachaKey = hkdfSha3_512(masterKeyMaterial, salt, AEAD_OUTER_INFO + aad, 32)
+        var innerOut: ByteArray? = null
         var innerCiphertext: ByteArray? = null
+        var outerOut: ByteArray? = null
 
         try {
             // Layer 1 (Inner): AES-256-GCM
             val gcm = GCMBlockCipher.newInstance(AESEngine.newInstance())
             gcm.init(true, AEADParameters(KeyParameter(aesKey), AEAD_TAG_BITS, aesNonce, aad))
-            val innerOut = ByteArray(gcm.getOutputSize(plaintext.size))
+            innerOut = ByteArray(gcm.getOutputSize(plaintext.size))
             val innerLen = gcm.processBytes(plaintext, 0, plaintext.size, innerOut, 0)
             val innerFinal = gcm.doFinal(innerOut, innerLen)
             innerCiphertext = innerOut.copyOf(innerLen + innerFinal)
@@ -645,7 +698,7 @@ object PostQuantumCryptoEngine {
             val outerAad = packLengthPrefixed(MAGIC_CASCADE_AEAD, aad, salt, aesNonce)
             val xchacha = XChaCha20Poly1305()
             xchacha.init(true, AEADParameters(KeyParameter(xchachaKey), AEAD_TAG_BITS, xchachaNonce, outerAad))
-            val outerOut = ByteArray(xchacha.getOutputSize(innerCiphertext.size))
+            outerOut = ByteArray(xchacha.getOutputSize(innerCiphertext.size))
             val outerLen = xchacha.processBytes(innerCiphertext, 0, innerCiphertext.size, outerOut, 0)
             val outerFinal = xchacha.doFinal(outerOut, outerLen)
             val outerCiphertext = outerOut.copyOf(outerLen + outerFinal)
@@ -659,7 +712,7 @@ object PostQuantumCryptoEngine {
             System.arraycopy(outerCiphertext, 0, result, offset, outerCiphertext.size)
             return result
         } finally {
-            wipeBytes(aesKey, xchachaKey, innerCiphertext)
+            wipeBytes(aesKey, xchachaKey, innerOut, innerCiphertext, outerOut)
         }
     }
 
@@ -688,14 +741,16 @@ object PostQuantumCryptoEngine {
 
         val aesKey = hkdfSha3_512(masterKeyMaterial, salt, AEAD_INNER_INFO + aad, 32)
         val xchachaKey = hkdfSha3_512(masterKeyMaterial, salt, AEAD_OUTER_INFO + aad, 32)
+        var innerBuf: ByteArray? = null
         var innerCiphertext: ByteArray? = null
+        var plainBuf: ByteArray? = null
 
         try {
             // Verify & decrypt outer XChaCha20-Poly1305 first
             val outerAad = packLengthPrefixed(MAGIC_CASCADE_AEAD, aad, salt, aesNonce)
             val xchacha = XChaCha20Poly1305()
             xchacha.init(false, AEADParameters(KeyParameter(xchachaKey), AEAD_TAG_BITS, xchachaNonce, outerAad))
-            val innerBuf = ByteArray(xchacha.getOutputSize(outerCiphertext.size))
+            innerBuf = ByteArray(xchacha.getOutputSize(outerCiphertext.size))
             val innerLen = xchacha.processBytes(outerCiphertext, 0, outerCiphertext.size, innerBuf, 0)
             val innerFinal = xchacha.doFinal(innerBuf, innerLen)
             innerCiphertext = innerBuf.copyOf(innerLen + innerFinal)
@@ -703,14 +758,14 @@ object PostQuantumCryptoEngine {
             // Verify & decrypt inner AES-256-GCM
             val gcm = GCMBlockCipher.newInstance(AESEngine.newInstance())
             gcm.init(false, AEADParameters(KeyParameter(aesKey), AEAD_TAG_BITS, aesNonce, aad))
-            val plainBuf = ByteArray(gcm.getOutputSize(innerCiphertext.size))
+            plainBuf = ByteArray(gcm.getOutputSize(innerCiphertext.size))
             val plainLen = gcm.processBytes(innerCiphertext, 0, innerCiphertext.size, plainBuf, 0)
             val plainFinal = gcm.doFinal(plainBuf, plainLen)
             return plainBuf.copyOf(plainLen + plainFinal)
         } catch (e: InvalidCipherTextException) {
             throw SecurityException("Cascade AEAD authentication tag verification failed (tampered data)", e)
         } finally {
-            wipeBytes(aesKey, xchachaKey, innerCiphertext)
+            wipeBytes(aesKey, xchachaKey, innerBuf, innerCiphertext, plainBuf)
         }
     }
 
@@ -816,7 +871,7 @@ object PostQuantumCryptoEngine {
         val memoryKb = kdfBuf.int
         val iterations = kdfBuf.int
         val parallelism = kdfBuf.int
-        if (memoryKb !in 1024..262_144 || iterations !in 1..16 || parallelism !in 1..8) {
+        if (memoryKb !in 8_192..131_072 || iterations !in 1..10 || parallelism !in 1..4) {
             throw SecurityException("Rejected unsafe Argon2id parameters in vault header")
         }
         val derivedKey = deriveKeyArgon2id(passphrase, salt, memoryKb, iterations, parallelism)

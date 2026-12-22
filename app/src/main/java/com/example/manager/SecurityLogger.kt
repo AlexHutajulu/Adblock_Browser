@@ -19,6 +19,14 @@ object SecurityLogger {
         "0000000000000000000000000000000000000000000000000000000000000000" +
         "0000000000000000000000000000000000000000000000000000000000000000"
     private const val AUDIT_EXPORT_DOMAIN = "alex-security-audit-log-v1"
+    private const val PREF_KEY_CHAIN_HEAD = "audit_chain_head_sha3_v1"
+    private const val PREF_KEY_NEXT_SEQ = "audit_chain_next_seq_v1"
+
+    data class AuditExportResult(
+        val isSigned: Boolean,
+        val report: String,
+        val error: String? = null
+    )
 
     enum class EventType {
         PERMISSION_DENIED,
@@ -64,8 +72,43 @@ object SecurityLogger {
         message: String,
         severity: String
     ): String {
-        val canonical = "$previousHash|$sequence|$timestamp|${type.name}|$component|$severity|$message"
-        return PostQuantumCryptoEngine.sha3_512Hex(canonical.toByteArray(Charsets.UTF_8))
+        val canonical = PostQuantumCryptoEngine.packLengthPrefixed(
+            previousHash.toByteArray(Charsets.UTF_8),
+            sequence.toString().toByteArray(Charsets.UTF_8),
+            timestamp.toString().toByteArray(Charsets.UTF_8),
+            type.name.toByteArray(Charsets.UTF_8),
+            component.toByteArray(Charsets.UTF_8),
+            severity.toByteArray(Charsets.UTF_8),
+            message.toByteArray(Charsets.UTF_8)
+        )
+        return PostQuantumCryptoEngine.sha3_512Hex(canonical)
+    }
+
+    private fun escapeLogField(value: String): String =
+        value.replace("\r", "\\r").replace("\n", "\\n")
+
+    fun persistCheckpoint(context: Context) {
+        try {
+            val (head, seq) = synchronized(securityEventLog) { lastChainHash to nextSequence }
+            EncryptedPreferencesManager.getPreferences(context).edit()
+                .putString(PREF_KEY_CHAIN_HEAD, head)
+                .putLong(PREF_KEY_NEXT_SEQ, seq)
+                .apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun restoreCheckpointIfEmpty(context: Context) {
+        try {
+            val prefs = EncryptedPreferencesManager.getPreferences(context)
+            val storedHead = prefs.getString(PREF_KEY_CHAIN_HEAD, null)?.trim().orEmpty()
+            val storedSeq = prefs.getLong(PREF_KEY_NEXT_SEQ, 1L)
+            synchronized(securityEventLog) {
+                if (securityEventLog.isEmpty() && storedHead.length == 128 && storedSeq >= 1L) {
+                    lastChainHash = storedHead
+                    nextSequence = storedSeq
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     fun logSecurityEvent(
@@ -273,28 +316,59 @@ object SecurityLogger {
     fun exportLog(): String {
         synchronized(securityEventLog) {
             return securityEventLog.joinToString("\n") { event ->
-                "#${event.sequence} ${event.timestamp} [${event.type}] ${event.component}: ${event.message} (sha3=${event.entryHash.take(16)})"
+                val safeComponent = escapeLogField(event.component)
+                val safeMessage = escapeLogField(event.message)
+                "#${event.sequence} ${event.timestamp} [${event.type}] $safeComponent: $safeMessage (sha3=${event.entryHash.take(16)})"
             }
         }
     }
 
     /**
-     * Exports the hash-chained audit log signed with Hybrid ML-DSA-87 + Ed25519.
+     * Exports the hash-chained audit log signed with Hybrid ML-DSA-87 + Ed25519 as a structured
+     * result. Never writes error strings into the cryptographic signature slot.
      */
-    fun exportSignedAuditReport(context: Context): String {
+    fun exportSignedAuditReportResult(context: Context): AuditExportResult {
         val body = exportLog()
         val headHash = getLatestChainHeadHash()
         val chainOk = verifyChainIntegrity()
-        val reportPayload = "CHAIN_VALID=$chainOk\nHEAD_SHA3_512=$headHash\n$body"
-        val signature = try {
-            QuantumKeyVault.signPayload(
+        return try {
+            val (keyEpoch, fingerprint, pubKeyB64) = QuantumKeyVault.getSigningPublicKeyMetadata(context)
+            val reportPayload = buildString {
+                appendLine("SUITE_ID=${PostQuantumCryptoEngine.SUITE_ID}")
+                appendLine("KEY_EPOCH=$keyEpoch")
+                appendLine("KEY_FINGERPRINT=$fingerprint")
+                appendLine("PUBLIC_KEY_MLDSA87_ED25519=$pubKeyB64")
+                appendLine("CHAIN_VALID=$chainOk")
+                appendLine("HEAD_SHA3_512=$headHash")
+                append(body)
+            }
+            val signature = QuantumKeyVault.signPayload(
                 context = context,
                 payload = reportPayload.toByteArray(Charsets.UTF_8),
-                domain = AUDIT_EXPORT_DOMAIN
+                domain = AUDIT_EXPORT_DOMAIN,
+                requirePersistent = false
             )
-        } catch (e: Exception) {
-            "UNAVAILABLE:${e.message}"
+            val signedReport = "$reportPayload\n---BEGIN ML-DSA-87+ED25519 SIGNATURE---\n$signature\n---END SIGNATURE---"
+            AuditExportResult(isSigned = true, report = signedReport)
+        } catch (t: Throwable) {
+            AuditExportResult(
+                isSigned = false,
+                report = "",
+                error = t.message ?: t.javaClass.simpleName
+            )
         }
-        return "$reportPayload\n---BEGIN ML-DSA-87+ED25519 SIGNATURE---\n$signature\n---END SIGNATURE---"
+    }
+
+    /**
+     * Exports the hash-chained audit log signed with Hybrid ML-DSA-87 + Ed25519.
+     * Throws [IllegalStateException] if signing fails rather than embedding an error string in
+     * the signature block.
+     */
+    fun exportSignedAuditReport(context: Context): String {
+        val res = exportSignedAuditReportResult(context)
+        if (!res.isSigned) {
+            throw IllegalStateException("Failed to sign audit report: ${res.error}")
+        }
+        return res.report
     }
 }

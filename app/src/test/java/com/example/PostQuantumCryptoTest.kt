@@ -145,7 +145,7 @@ class PostQuantumCryptoTest {
             plaintext = plaintext,
             passphrase = pass.copyOf(),
             aad = aad,
-            memoryKb = 4096,
+            memoryKb = 8192,
             iterations = 1,
             parallelism = 1
         )

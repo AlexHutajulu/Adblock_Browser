@@ -243,6 +243,22 @@ object QuantumKeyVault {
     }
 
     /**
+     * Returns metadata (epoch, fingerprint, encoded ML-DSA-87+Ed25519 public key) for externally
+     * verifiable signed audit reports.
+     */
+    fun getSigningPublicKeyMetadata(context: Context): Triple<Int, String, String> {
+        val appContext = context.applicationContext ?: context
+        return synchronized(lock) {
+            val (_, sigPriv) = ensureKeysLoadedLocked(appContext, requirePersistent = false)
+            val prefs = EncryptedPreferencesManager.getPreferences(appContext)
+            val epoch = prefs.getInt(KEY_EPOCH, 1)
+            val fp = computeFingerprintLocked()
+            val pubB64 = Base64.encodeToString(sigPriv.publicKey().encode(), Base64.NO_WRAP)
+            Triple(epoch, fp, pubB64)
+        }
+    }
+
+    /**
      * Wraps sensitive bytes inside an authenticated post-quantum container
      * (ML-KEM-1024+X25519 + Cascade AES-256-GCM/XChaCha20-Poly1305 + ML-DSA-87+Ed25519).
      */

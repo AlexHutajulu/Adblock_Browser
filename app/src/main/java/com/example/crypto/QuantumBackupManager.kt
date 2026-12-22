@@ -73,6 +73,49 @@ object QuantumBackupManager {
      * Serializes and seals [payload] into a quantum-resistant `AQP1` encrypted container.
      * The caller's [passphrase] array is wiped in `finally`.
      */
+    /**
+     * Validates backup passphrase strength: minimum length plus rejection of trivial repeated,
+     * sequential, or single-character-class passphrases (e.g. `"1234567890"` or `"aaaaaaaaaa"`).
+     */
+    fun validateBackupPassphraseStrength(passphrase: CharArray) {
+        require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
+            "Backup passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
+        }
+        val distinctCount = passphrase.toSet().size
+        require(distinctCount >= 4) {
+            "Backup passphrase is too repetitive; use a mix of characters"
+        }
+        var hasLower = false
+        var hasUpper = false
+        var hasDigit = false
+        var hasSymbol = false
+        var ascendingRun = 1
+        var descendingRun = 1
+        var maxRun = 1
+        for (i in passphrase.indices) {
+            val c = passphrase[i]
+            when {
+                c in 'a'..'z' -> hasLower = true
+                c in 'A'..'Z' -> hasUpper = true
+                c in '0'..'9' -> hasDigit = true
+                else -> hasSymbol = true
+            }
+            if (i > 0) {
+                val diff = c - passphrase[i - 1]
+                ascendingRun = if (diff == 1) ascendingRun + 1 else 1
+                descendingRun = if (diff == -1) descendingRun + 1 else 1
+                maxRun = maxOf(maxRun, ascendingRun, descendingRun)
+            }
+        }
+        val classCount = listOf(hasLower, hasUpper, hasDigit, hasSymbol).count { it }
+        require(classCount >= 2 || passphrase.size >= 16) {
+            "Backup passphrase must combine at least two character classes (or be 16+ characters)"
+        }
+        require(maxRun < passphrase.size - 1) {
+            "Backup passphrase must not be a trivial sequential pattern"
+        }
+    }
+
     fun sealBackup(
         payload: BackupPayload,
         passphrase: CharArray,
@@ -82,9 +125,7 @@ object QuantumBackupManager {
     ): ByteArray {
         var jsonBytes: ByteArray? = null
         return try {
-            require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
-                "Backup passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
-            }
+            validateBackupPassphraseStrength(passphrase)
             val root = JSONObject().apply {
                 put("formatVersion", payload.formatVersion)
                 put("exportedAtMs", payload.exportedAtMs)
@@ -226,7 +267,7 @@ object QuantumBackupManager {
                     val origin = PasswordVaultManager.normalizeCredentialOrigin(obj.optString("origin", ""))
                     val username = obj.optString("username", "").trim()
                     val password = obj.optString("password", "")
-                    if (origin.isBlank() || username.isBlank() || password.isEmpty()) continue
+                    if (origin.isBlank() || !SecurityGuardEngine.isSafeWebNavigationUrl(origin) || username.isBlank() || password.isEmpty()) continue
                     val siteName = PasswordVaultManager.deriveDisplaySiteName(origin, obj.optString("siteName", ""))
                     val notes = obj.optString("notes", "").take(4096)
                     val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
