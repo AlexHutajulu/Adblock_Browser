@@ -1120,6 +1120,9 @@ object BrowserExtensionManager {
             val popupPath = manifest.optJSONObject("action")?.optString("default_popup", "").orEmpty().trim()
                 .ifEmpty { manifest.optJSONObject("browser_action")?.optString("default_popup", "").orEmpty().trim() }
                 .ifEmpty { manifest.optJSONObject("page_action")?.optString("default_popup", "").orEmpty().trim() }
+                .ifEmpty { manifest.optJSONObject("side_panel")?.optString("default_path", "").orEmpty().trim() }
+                .ifEmpty { manifest.optJSONObject("options_ui")?.optString("page", "").orEmpty().trim() }
+                .ifEmpty { manifest.optString("options_page", "").trim() }
             val popupHtml = if (popupPath.isNotEmpty() && bundledFiles.isNotEmpty()) {
                 ChromeWebStoreSupport.buildSelfContainedPopupHtml(
                     popupPath = popupPath,
@@ -1344,11 +1347,12 @@ object BrowserExtensionManager {
         }
     }
 
-    private const val MAX_ZIP_ENTRIES = 1500
-    private const val MAX_SINGLE_ENTRY_BYTES = 2_000_000
-    private const val MAX_TOTAL_ARCHIVE_BYTES = 16_000_000
-    private const val MAX_TOTAL_BINARY_ASSETS_BYTES = 4_000_000
-    private const val MAX_SINGLE_BINARY_ASSET_BYTES = 2_000_000
+    private const val MAX_ZIP_ENTRIES = 6000
+    private const val MAX_MANIFEST_BYTES = 2_000_000
+    private const val MAX_SINGLE_ENTRY_BYTES = 6_000_000
+    private const val MAX_TOTAL_ARCHIVE_BYTES = 32_000_000
+    private const val MAX_TOTAL_BINARY_ASSETS_BYTES = 20_000_000
+    private const val MAX_SINGLE_BINARY_ASSET_BYTES = 12_000_000
     private const val MAX_RAW_EXTENSION_BYTES = 2_000_000
     private val USERSCRIPT_HEADER_REGEX = Regex("""//\s*==UserScript==([\s\S]*?)//\s*==/UserScript==""")
     private val USERSCRIPT_META_LINE_REGEX = Regex("""^//\s*@(\S+)\s+(.+)$""")
@@ -1416,9 +1420,33 @@ object BrowserExtensionManager {
         }?.value
     }
 
+    private fun readZipEntryBoundedOrNull(zis: ZipInputStream, maxEntryBytes: Int): ByteArray? {
+        val baos = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var entryBytes = 0
+        var count: Int
+        while (zis.read(buffer).also { count = it } != -1) {
+            entryBytes += count
+            if (entryBytes > maxEntryBytes) {
+                return null
+            }
+            baos.write(buffer, 0, count)
+        }
+        return baos.toByteArray()
+    }
+
+    private fun matchesTargetPath(entryLower: String, targetSet: Set<String>): Boolean {
+        if (targetSet.isEmpty()) return false
+        if (entryLower in targetSet) return true
+        return targetSet.any { target -> entryLower.endsWith("/$target") }
+    }
+
     /**
-     * Unpacks a CRX2, CRX3, ZIP, or XPI binary package into one [BrowserExtension] with strict
-     * anti-zip-slip path sanitization, entry count limits, and bounded memory extraction.
+     * Unpacks a CRX2, CRX3, ZIP, or XPI binary package into one [BrowserExtension] using selective
+     * multi-pass extraction: reads `manifest.json` first and then extracts only referenced scripts,
+     * styles, popups, new-tab pages, locales, icons, and theme wallpapers. Unrelated large assets
+     * (e.g. DNR JSON rulesets, source maps, unused locales) are skipped cleanly instead of failing
+     * installation.
      */
     fun parseExtensionFromArchiveBytes(
         rawBytes: ByteArray,
@@ -1428,13 +1456,12 @@ object BrowserExtensionManager {
         chromeStoreId: String = ""
     ): List<BrowserExtension> {
         val zipBytes = ChromeWebStoreSupport.extractZipBytesFromPackage(rawBytes) ?: return emptyList()
-        val filesMap = mutableMapOf<String, String>()
-        val binaryAssets = mutableMapOf<String, ByteArray>()
-        var extraLocalesKept = 0
+
+        // Pass 1: Locate manifest.json only (zero memory allocated for unrelated files).
+        var manifestContent: String? = null
+        var manifestEntryName = "manifest.json"
         ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
             var entryCount = 0
-            var cumulativeBytes = 0
-            var cumulativeBinaryBytes = 0
             var entry = zis.nextEntry
             while (entry != null) {
                 if (++entryCount > MAX_ZIP_ENTRIES) {
@@ -1442,71 +1469,11 @@ object BrowserExtensionManager {
                 }
                 if (!entry.isDirectory) {
                     val entryName = sanitizeZipEntryName(entry.name)
-                    if (entryName != null) {
-                        val lower = entryName.lowercase(Locale.US)
-                        val isTextEntry = lower.endsWith(".json") ||
-                            lower.endsWith(".js") ||
-                            lower.endsWith(".mjs") ||
-                            lower.endsWith(".css") ||
-                            lower.endsWith(".html") ||
-                            lower.endsWith(".htm")
-                        val isImageEntry = lower.endsWith(".png") ||
-                            lower.endsWith(".jpg") ||
-                            lower.endsWith(".jpeg") ||
-                            lower.endsWith(".webp") ||
-                            lower.endsWith(".svg") ||
-                            lower.endsWith(".gif") ||
-                            lower.endsWith(".ico")
-
-                        val skipUnusedLocale = lower.contains("_locales/") &&
-                            !lower.contains("_locales/en/") &&
-                            !lower.contains("_locales/en_us/") &&
-                            !lower.contains("_locales/en_gb/") &&
-                            !lower.contains("_locales/id/") &&
-                            (extraLocalesKept >= 3)
-
-                        if (isTextEntry && !skipUnusedLocale) {
-                            if (lower.contains("_locales/") &&
-                                !lower.contains("_locales/en/") &&
-                                !lower.contains("_locales/en_us/") &&
-                                !lower.contains("_locales/en_gb/") &&
-                                !lower.contains("_locales/id/")
-                            ) {
-                                extraLocalesKept++
-                            }
-                            val baos = ByteArrayOutputStream()
-                            val buffer = ByteArray(4096)
-                            var count: Int
-                            var entryBytes = 0
-                            while (zis.read(buffer).also { count = it } != -1) {
-                                entryBytes += count
-                                cumulativeBytes += count
-                                if (entryBytes > MAX_SINGLE_ENTRY_BYTES || cumulativeBytes > MAX_TOTAL_ARCHIVE_BYTES) {
-                                    throw SecurityException("Ukuran ekstraksi ekstensi melebihi batas memori aman")
-                                }
-                                baos.write(buffer, 0, count)
-                            }
-                            filesMap[entryName] = baos.toString("UTF-8")
-                        } else if (isImageEntry && cumulativeBinaryBytes < MAX_TOTAL_BINARY_ASSETS_BYTES) {
-                            val baos = ByteArrayOutputStream()
-                            val buffer = ByteArray(4096)
-                            var count: Int
-                            var entryBytes = 0
-                            var exceeded = false
-                            while (zis.read(buffer).also { count = it } != -1) {
-                                entryBytes += count
-                                if (entryBytes > MAX_SINGLE_BINARY_ASSET_BYTES ||
-                                    (cumulativeBinaryBytes + entryBytes) > MAX_TOTAL_BINARY_ASSETS_BYTES
-                                ) {
-                                    exceeded = true
-                                    break
-                                }
-                                baos.write(buffer, 0, count)
-                            }
-                            if (!exceeded) {
-                                cumulativeBinaryBytes += entryBytes
-                                binaryAssets[entryName] = baos.toByteArray()
-                            }
+                    if (entryName != null && (entryName.equals("manifest.json", true) || entryName.endsWith("/manifest.json", true))) {
+                        val bytes = readZipEntryBoundedOrNull(zis, MAX_MANIFEST_BYTES)
+                        if (bytes != null) {
+                            manifestContent = String(bytes, Charsets.UTF_8)
+                            manifestEntryName = entryName
                         }
                     }
                 }
@@ -1515,10 +1482,187 @@ object BrowserExtensionManager {
             }
         }
 
-        val manifestContent = findBundledFile(filesMap, "manifest.json")
-        if (manifestContent != null) {
+        val filesMap = mutableMapOf<String, String>()
+        val binaryAssets = mutableMapOf<String, ByteArray>()
+
+        val foundManifest = manifestContent
+        if (foundManifest != null) {
+            filesMap[manifestEntryName] = foundManifest
+            val neededTextPaths = LinkedHashSet<String>()
+            val neededLocalePaths = LinkedHashSet<String>()
+            val neededBinaryPaths = LinkedHashSet<String>()
+            var popupPathClean: String? = null
+            var newTabPathClean: String? = null
+
+            try {
+                val manifest = JSONObject(foundManifest)
+                val defaultLocale = manifest.optString("default_locale", "").trim().replace('-', '_').lowercase(Locale.US)
+                if (defaultLocale.isNotEmpty()) {
+                    neededLocalePaths.add("_locales/$defaultLocale/messages.json")
+                    if (defaultLocale.contains('_')) {
+                        neededLocalePaths.add("_locales/${defaultLocale.substringBefore('_')}/messages.json")
+                    }
+                }
+                neededLocalePaths.add("_locales/id/messages.json")
+                neededLocalePaths.add("_locales/en/messages.json")
+                neededLocalePaths.add("_locales/en_us/messages.json")
+                neededLocalePaths.add("_locales/en_gb/messages.json")
+
+                val rawPopupPath = manifest.optJSONObject("action")?.optString("default_popup", "").orEmpty().trim()
+                    .ifEmpty { manifest.optJSONObject("browser_action")?.optString("default_popup", "").orEmpty().trim() }
+                    .ifEmpty { manifest.optJSONObject("page_action")?.optString("default_popup", "").orEmpty().trim() }
+                    .ifEmpty { manifest.optJSONObject("side_panel")?.optString("default_path", "").orEmpty().trim() }
+                    .ifEmpty { manifest.optJSONObject("options_ui")?.optString("page", "").orEmpty().trim() }
+                    .ifEmpty { manifest.optString("options_page", "").trim() }
+                sanitizeZipEntryName(rawPopupPath)?.let {
+                    popupPathClean = it
+                    neededTextPaths.add(it.lowercase(Locale.US))
+                }
+
+                val rawNewTabPath = manifest.optJSONObject("chrome_url_overrides")?.optString("newtab", "").orEmpty().trim()
+                sanitizeZipEntryName(rawNewTabPath)?.let {
+                    newTabPathClean = it
+                    neededTextPaths.add(it.lowercase(Locale.US))
+                }
+
+                manifest.optJSONObject("background")?.let { bgObj ->
+                    sanitizeZipEntryName(bgObj.optString("service_worker", ""))?.let {
+                        neededTextPaths.add(it.lowercase(Locale.US))
+                    }
+                    bgObj.optJSONArray("scripts")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            sanitizeZipEntryName(arr.optString(i, ""))?.let {
+                                neededTextPaths.add(it.lowercase(Locale.US))
+                            }
+                        }
+                    }
+                }
+
+                manifest.optJSONArray("content_scripts")?.let { csArr ->
+                    for (i in 0 until csArr.length()) {
+                        val cs = csArr.optJSONObject(i) ?: continue
+                        cs.optJSONArray("js")?.let { jsArr ->
+                            for (j in 0 until jsArr.length()) {
+                                sanitizeZipEntryName(jsArr.optString(j, ""))?.let {
+                                    neededTextPaths.add(it.lowercase(Locale.US))
+                                }
+                            }
+                        }
+                        cs.optJSONArray("css")?.let { cssArr ->
+                            for (j in 0 until cssArr.length()) {
+                                sanitizeZipEntryName(cssArr.optString(j, ""))?.let {
+                                    neededTextPaths.add(it.lowercase(Locale.US))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                sanitizeZipEntryName(ChromeWebStoreSupport.extractBestIconPath(manifest))?.let {
+                    neededBinaryPaths.add(it.lowercase(Locale.US))
+                }
+                manifest.optJSONObject("theme")?.optJSONObject("images")?.let { imgs ->
+                    sanitizeZipEntryName(imgs.optString("theme_ntp_background", ""))?.let {
+                        neededBinaryPaths.add(it.lowercase(Locale.US))
+                    }
+                    sanitizeZipEntryName(imgs.optString("theme_frame", ""))?.let {
+                        neededBinaryPaths.add(it.lowercase(Locale.US))
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // Pass 2: Extract only manifest-referenced scripts, styles, HTML pages, locales, icons, and theme images.
+            var cumulativeTextBytes = foundManifest.toByteArray(Charsets.UTF_8).size
+            var cumulativeBinaryBytes = 0
+            var fallbackLocaleRead = false
+            ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val entryName = sanitizeZipEntryName(entry.name)
+                        if (entryName != null && !filesMap.containsKey(entryName)) {
+                            val lower = entryName.lowercase(Locale.US)
+                            val wantText = matchesTargetPath(lower, neededTextPaths) ||
+                                matchesTargetPath(lower, neededLocalePaths) ||
+                                (!fallbackLocaleRead && lower.contains("_locales/") && lower.endsWith("/messages.json"))
+                            val wantBinary = matchesTargetPath(lower, neededBinaryPaths)
+
+                            if (wantText && cumulativeTextBytes < MAX_TOTAL_ARCHIVE_BYTES) {
+                                val remaining = (MAX_TOTAL_ARCHIVE_BYTES - cumulativeTextBytes).coerceAtMost(MAX_SINGLE_ENTRY_BYTES)
+                                val bytes = readZipEntryBoundedOrNull(zis, remaining)
+                                if (bytes != null) {
+                                    cumulativeTextBytes += bytes.size
+                                    filesMap[entryName] = String(bytes, Charsets.UTF_8)
+                                    if (lower.contains("_locales/") && lower.endsWith("/messages.json")) {
+                                        fallbackLocaleRead = true
+                                    }
+                                }
+                            } else if (wantBinary && cumulativeBinaryBytes < MAX_TOTAL_BINARY_ASSETS_BYTES) {
+                                val remaining = (MAX_TOTAL_BINARY_ASSETS_BYTES - cumulativeBinaryBytes).coerceAtMost(MAX_SINGLE_BINARY_ASSET_BYTES)
+                                val bytes = readZipEntryBoundedOrNull(zis, remaining)
+                                if (bytes != null) {
+                                    cumulativeBinaryBytes += bytes.size
+                                    binaryAssets[entryName] = bytes
+                                }
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            // Pass 3: Extract local CSS/JS/images referenced inside popup.html or newtab.html.
+            val htmlReferencedAssets = LinkedHashSet<String>()
+            popupPathClean?.let { p ->
+                findBundledFile(filesMap, p)?.let { html ->
+                    htmlReferencedAssets.addAll(ChromeWebStoreSupport.extractReferencedAssetPathsFromHtml(p, html))
+                }
+            }
+            newTabPathClean?.let { p ->
+                findBundledFile(filesMap, p)?.let { html ->
+                    htmlReferencedAssets.addAll(ChromeWebStoreSupport.extractReferencedAssetPathsFromHtml(p, html))
+                }
+            }
+
+            if (htmlReferencedAssets.isNotEmpty()) {
+                ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory) {
+                            val entryName = sanitizeZipEntryName(entry.name)
+                            if (entryName != null && !filesMap.containsKey(entryName) && !binaryAssets.containsKey(entryName)) {
+                                val lower = entryName.lowercase(Locale.US)
+                                if (matchesTargetPath(lower, htmlReferencedAssets)) {
+                                    val isImage = lower.endsWith(".png") || lower.endsWith(".jpg") ||
+                                        lower.endsWith(".jpeg") || lower.endsWith(".webp") ||
+                                        lower.endsWith(".svg") || lower.endsWith(".gif") || lower.endsWith(".ico")
+                                    if (isImage && cumulativeBinaryBytes < MAX_TOTAL_BINARY_ASSETS_BYTES) {
+                                        val remaining = (MAX_TOTAL_BINARY_ASSETS_BYTES - cumulativeBinaryBytes).coerceAtMost(MAX_SINGLE_BINARY_ASSET_BYTES)
+                                        val bytes = readZipEntryBoundedOrNull(zis, remaining)
+                                        if (bytes != null) {
+                                            cumulativeBinaryBytes += bytes.size
+                                            binaryAssets[entryName] = bytes
+                                        }
+                                    } else if (!isImage && cumulativeTextBytes < MAX_TOTAL_ARCHIVE_BYTES) {
+                                        val remaining = (MAX_TOTAL_ARCHIVE_BYTES - cumulativeTextBytes).coerceAtMost(MAX_SINGLE_ENTRY_BYTES)
+                                        val bytes = readZipEntryBoundedOrNull(zis, remaining)
+                                        if (bytes != null) {
+                                            cumulativeTextBytes += bytes.size
+                                            filesMap[entryName] = String(bytes, Charsets.UTF_8)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+
             val ext = parseWebExtensionManifestJson(
-                manifestJsonStr = manifestContent,
+                manifestJsonStr = foundManifest,
                 bundledFiles = filesMap,
                 chromeStoreId = chromeStoreId,
                 binaryAssets = binaryAssets
@@ -1529,6 +1673,29 @@ object BrowserExtensionManager {
                         ext.copy(sourceType = sourceType, sourceUrl = sourceUrl)
                     )
                 )
+            }
+        }
+
+        // Fallback for non-manifest ZIP bundles (loose .js / .css files): skip oversized entries gracefully.
+        var fallbackCumulative = 0
+        ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null && fallbackCumulative < MAX_TOTAL_ARCHIVE_BYTES) {
+                if (!entry.isDirectory) {
+                    val entryName = sanitizeZipEntryName(entry.name)
+                    if (entryName != null && !filesMap.containsKey(entryName) &&
+                        (entryName.endsWith(".js", true) || entryName.endsWith(".css", true))
+                    ) {
+                        val remaining = (MAX_TOTAL_ARCHIVE_BYTES - fallbackCumulative).coerceAtMost(MAX_SINGLE_ENTRY_BYTES)
+                        val bytes = readZipEntryBoundedOrNull(zis, remaining)
+                        if (bytes != null) {
+                            fallbackCumulative += bytes.size
+                            filesMap[entryName] = String(bytes, Charsets.UTF_8)
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
             }
         }
 

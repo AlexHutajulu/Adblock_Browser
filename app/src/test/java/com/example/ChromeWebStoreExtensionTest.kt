@@ -456,4 +456,55 @@ class ChromeWebStoreExtensionTest {
         assertTrue(shim.contains("action:"))
         assertFalse("Shim must never access host localStorage", shim.contains("localStorage"))
     }
+
+    @Test
+    fun testLargeRealWorldCrxWithHugeUnreferencedRulesetsAndSidePanelInstallsCleanly() {
+        val manifest = """
+            {
+              "manifest_version": 3,
+              "name": "Large Real-World Extension",
+              "version": "5.0.0",
+              "default_locale": "en",
+              "permissions": ["storage", "sidePanel"],
+              "side_panel": { "default_path": "panel/index.html" },
+              "content_scripts": [
+                {
+                  "matches": ["<all_urls>"],
+                  "js": ["content/inject.js"]
+                }
+              ]
+            }
+        """.trimIndent()
+        // Simulate huge unreferenced 3.5 MB DNR JSON rulesets + 2.5 MB source maps that previously
+        // triggered "Ukuran ekstraksi ekstensi melebihi batas memori aman".
+        val hugeUnusedRuleset = "[" + "{\"id\":1,\"action\":{\"type\":\"block\"}},".repeat(90_000) + "{}]"
+        val hugeSourceMap = "{\"mappings\":\"" + "AAAA;".repeat(400_000) + "\"}"
+        val crx = wrapAsCrx3(
+            buildZipArchive(
+                mapOf(
+                    "manifest.json" to manifest,
+                    "_locales/en/messages.json" to """{"app":{"message":"OK"}}""",
+                    "rulesets/easylist.json" to hugeUnusedRuleset,
+                    "rulesets/privacy.json" to hugeUnusedRuleset,
+                    "dist/vendor.js.map" to hugeSourceMap,
+                    "content/inject.js" to "console.log('loaded');",
+                    "panel/index.html" to "<html><head><link rel=\"stylesheet\" href=\"panel.css\"></head><body><h1>Side Panel</h1><script src=\"panel.js\"></script></body></html>",
+                    "panel/panel.css" to "h1 { color: #0ea5e9; }",
+                    "panel/panel.js" to "console.log('panel ready');"
+                )
+            )
+        )
+        val parsed = BrowserExtensionManager.parseExtensionFromArchiveBytes(
+            rawBytes = crx,
+            displayName = "large.crx",
+            sourceType = ExtensionSourceType.EXTERNAL_URL,
+            chromeStoreId = "dddddddddddddddddddddddddddddddd"
+        )
+        assertEquals(1, parsed.size)
+        val ext = parsed.first()
+        assertEquals("Large Real-World Extension", ext.name)
+        assertTrue(ext.jsCode.contains("console.log('loaded')"))
+        assertTrue(ext.popupHtml.contains("color: #0ea5e9"))
+        assertTrue(ext.popupHtml.contains("console.log('panel ready')"))
+    }
 }

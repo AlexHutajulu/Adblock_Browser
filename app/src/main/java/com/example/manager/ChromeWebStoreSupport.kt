@@ -24,14 +24,14 @@ import java.util.Locale
 object ChromeWebStoreSupport {
 
     const val CHROME_WEB_STORE_HOME_URL = "https://chromewebstore.google.com/"
-    const val MAX_BINARY_PACKAGE_BYTES = 20 * 1024 * 1024 // 20 MiB cap
+    const val MAX_BINARY_PACKAGE_BYTES = 40 * 1024 * 1024 // 40 MiB cap
     const val MAX_CRX_HEADER_BYTES = 1 * 1024 * 1024      // 1 MiB header cap
-    const val MAX_POPUP_HTML_BYTES = 1024 * 1024          // 1 MiB inline popup cap
-    const val MAX_NEWTAB_HTML_BYTES = 1024 * 1024         // 1 MiB inline new-tab cap
+    const val MAX_POPUP_HTML_BYTES = 2 * 1024 * 1024      // 2 MiB inline popup cap
+    const val MAX_NEWTAB_HTML_BYTES = 2 * 1024 * 1024     // 2 MiB inline new-tab cap
     const val MAX_ICON_DATA_URI_BYTES = 64 * 1024         // 64 KiB toolbar icon cap
     const val MAX_THEME_BG_DATA_URI_BYTES = 384 * 1024    // 384 KiB theme wallpaper cap
     const val MAX_INLINE_IMG_ASSET_BYTES = 128 * 1024     // 128 KiB per inline popup/newtab image
-    const val MAX_BACKGROUND_JS_BYTES = 384 * 1024        // 384 KiB background script cap
+    const val MAX_BACKGROUND_JS_BYTES = 1024 * 1024       // 1 MiB background script cap
 
     private val CHROME_EXT_ID_REGEX = Regex("^[a-p]{32}$")
     private val MSG_PLACEHOLDER_REGEX = Regex("__MSG_([A-Za-z0-9_@]+)__")
@@ -402,6 +402,39 @@ object ChromeWebStoreSupport {
     }
 
     /**
+     * Collects sanitized relative local asset paths (`<script src>`, `<link rel="stylesheet" href>`,
+     * `<img src>`) referenced by an HTML file inside an extension bundle so ZIP extraction can
+     * selectively read only required assets without blowing memory on unrelated files.
+     */
+    fun extractReferencedAssetPathsFromHtml(htmlPath: String, htmlContent: String): Set<String> {
+        val cleanHtmlPath = BrowserExtensionManager.sanitizeZipEntryName(htmlPath) ?: return emptySet()
+        val baseDir = cleanHtmlPath.substringBeforeLast('/', "")
+        val paths = LinkedHashSet<String>()
+
+        fun addLocalRef(raw: String) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() ||
+                trimmed.startsWith("http://", true) ||
+                trimmed.startsWith("https://", true) ||
+                trimmed.startsWith("//") ||
+                trimmed.startsWith("data:", true)
+            ) return
+            resolveRelativeBundlePath(baseDir, trimmed)?.let { paths.add(it.lowercase(Locale.US)) }
+        }
+
+        LINK_CSS_REGEX.findAll(htmlContent).forEach { m ->
+            addLocalRef(m.groupValues[1].ifEmpty { m.groupValues[2] })
+        }
+        SCRIPT_SRC_REGEX.findAll(htmlContent).forEach { m ->
+            addLocalRef(m.groupValues[1])
+        }
+        IMG_SRC_REGEX.findAll(htmlContent).forEach { m ->
+            addLocalRef(m.groupValues[2])
+        }
+        return paths
+    }
+
+    /**
      * Builds a self-contained HTML snapshot (for `action.default_popup` or `chrome_url_overrides.newtab`)
      * by inlining local relative CSS, JS, and small image assets from [bundledFiles] / [binaryAssets].
      */
@@ -446,7 +479,7 @@ object ChromeWebStoreSupport {
             }
         }
 
-        inlined = SCRIPT_SRC_REGEX.replace(inlined) { m ->
+        val withScripts = SCRIPT_SRC_REGEX.replace(inlined) { m ->
             val src = m.groupValues[1].trim()
             if (src.startsWith("http://", true) || src.startsWith("https://", true) || src.startsWith("//")) {
                 ""
@@ -462,6 +495,10 @@ object ChromeWebStoreSupport {
             }
         }
 
+        if (withScripts.toByteArray(Charsets.UTF_8).size <= maxHtmlBytes) {
+            return withScripts
+        }
+        // Fallback: keep styled HTML without oversized inline scripts rather than dropping the popup completely.
         return if (inlined.toByteArray(Charsets.UTF_8).size <= maxHtmlBytes) inlined else ""
     }
 
