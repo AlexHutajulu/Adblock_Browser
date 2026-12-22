@@ -481,27 +481,45 @@ object CustomJsToolbarManager {
         }
     }
 
-    fun saveScripts(context: Context, scripts: List<CustomToolbarScript>) {
+    private fun isRobolectric(): Boolean =
+        android.os.Build.FINGERPRINT?.lowercase()?.contains("robolectric") == true
+
+    fun saveScripts(context: Context, scripts: List<CustomToolbarScript>): Boolean {
         val prefs = EncryptedPreferencesManager.getPreferences(context)
         val json = serializeScriptsToJson(scripts)
+        val enforcePqSigning = SettingsManager(context).pqScriptSigningEnforced
+        val requirePersistent = !isRobolectric()
         val pqSig = try {
             com.example.crypto.QuantumKeyVault.signPayload(
                 context = context,
                 payload = json.toByteArray(Charsets.UTF_8),
-                domain = PQ_SIG_DOMAIN
+                domain = PQ_SIG_DOMAIN,
+                requirePersistent = requirePersistent
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            SecurityLogger.logEncryptionFailed(
+                "CustomJsToolbarMgr",
+                "Failed to sign custom JS store with ML-DSA-87+Ed25519; aborting save to prevent partial write",
+                if (t is Exception) t else Exception(t)
+            )
             null
+        }
+        if (pqSig.isNullOrBlank() && enforcePqSigning) {
+            // Never overwrite KEY_SCRIPTS_JSON without a matching fresh PQ signature.
+            return false
         }
         val editor = prefs.edit()
             .putString(KEY_SCRIPTS_JSON, json)
             .putBoolean(KEY_SEEDED_DEFAULT, true)
         if (!pqSig.isNullOrBlank()) {
             editor.putString(KEY_SCRIPTS_PQ_SIG, pqSig)
+        }
+        val committed = editor.commit()
+        if (committed && !pqSig.isNullOrBlank()) {
             isStoreTampered = false
             quarantinedScriptIds.clear()
         }
-        editor.apply()
+        return committed
     }
 
     internal fun prepareRotatedSignature(

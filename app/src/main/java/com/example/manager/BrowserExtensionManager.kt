@@ -549,27 +549,45 @@ object BrowserExtensionManager {
         }
     }
 
-    fun saveExtensions(context: Context, extensions: List<BrowserExtension>) {
+    private fun isRobolectric(): Boolean =
+        android.os.Build.FINGERPRINT?.lowercase()?.contains("robolectric") == true
+
+    fun saveExtensions(context: Context, extensions: List<BrowserExtension>): Boolean {
         val prefs = getSecurePrefs(context)
         val json = serializeExtensionsJson(extensions)
+        val enforcePqSigning = SettingsManager(context).pqScriptSigningEnforced
+        val requirePersistent = !isRobolectric()
         val pqSig = try {
             com.example.crypto.QuantumKeyVault.signPayload(
                 context = context,
                 payload = json.toByteArray(Charsets.UTF_8),
-                domain = PQ_SIG_DOMAIN
+                domain = PQ_SIG_DOMAIN,
+                requirePersistent = requirePersistent
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            SecurityLogger.logEncryptionFailed(
+                TAG,
+                "Failed to sign extension store with ML-DSA-87+Ed25519; aborting save to prevent partial write",
+                if (t is Exception) t else Exception(t)
+            )
             null
+        }
+        if (pqSig.isNullOrBlank() && enforcePqSigning) {
+            // Never overwrite KEY_EXTENSIONS_JSON without a matching fresh PQ signature.
+            return false
         }
         val editor = prefs.edit()
             .putString(KEY_EXTENSIONS_JSON, json)
             .putBoolean(KEY_SEEDED_DEFAULTS, true)
         if (!pqSig.isNullOrBlank()) {
             editor.putString(KEY_EXTENSIONS_PQ_SIG, pqSig)
+        }
+        val committed = editor.commit()
+        if (committed && !pqSig.isNullOrBlank()) {
             isStoreTampered = false
             quarantinedExtensionIds.clear()
         }
-        editor.apply()
+        return committed
     }
 
     internal fun prepareRotatedSignature(

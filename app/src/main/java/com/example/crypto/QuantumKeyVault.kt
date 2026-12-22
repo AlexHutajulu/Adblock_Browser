@@ -294,11 +294,12 @@ object QuantumKeyVault {
     fun signPayload(
         context: Context,
         payload: ByteArray,
-        domain: String
+        domain: String,
+        requirePersistent: Boolean = false
     ): String {
         val appContext = context.applicationContext ?: context
         return synchronized(lock) {
-            val (_, sigPriv) = ensureKeysLoadedLocked(appContext, requirePersistent = false)
+            val (_, sigPriv) = ensureKeysLoadedLocked(appContext, requirePersistent = requirePersistent)
             val sig = PostQuantumCryptoEngine.hybridSign(
                 privateKey = sigPriv,
                 message = payload,
@@ -315,12 +316,13 @@ object QuantumKeyVault {
         context: Context,
         payload: ByteArray,
         signatureBase64: String,
-        domain: String
+        domain: String,
+        requirePersistent: Boolean = false
     ): Boolean {
         val appContext = context.applicationContext ?: context
         return synchronized(lock) {
             try {
-                val (_, sigPriv) = ensureKeysLoadedLocked(appContext, requirePersistent = false)
+                val (_, sigPriv) = ensureKeysLoadedLocked(appContext, requirePersistent = requirePersistent)
                 val sigBytes = Base64.decode(signatureBase64.trim(), Base64.NO_WRAP)
                 val sig = PostQuantumCryptoEngine.HybridSignature.decode(sigBytes)
                 PostQuantumCryptoEngine.hybridVerify(
@@ -369,31 +371,36 @@ object QuantumKeyVault {
     fun rotateKeys(context: Context): KeyRotationResult {
         val appContext = context.applicationContext ?: context
         return synchronized(lock) {
+            var newKemPair: PostQuantumCryptoEngine.HybridKemKeyPair? = null
+            var newSigPair: PostQuantumCryptoEngine.HybridSigningKeyPair? = null
+            var committed = false
             try {
                 val prefs = resolvePrefs(appContext, requirePersistent = !isRobolectric())
                 val (oldKemPriv, oldSigPriv) = ensureKeysLoadedLocked(appContext, requirePersistent = !isRobolectric())
 
-                val newKemPair = PostQuantumCryptoEngine.generateHybridKemKeyPair()
-                val newSigPair = PostQuantumCryptoEngine.generateHybridSigningKeyPair()
+                val generatedKem = PostQuantumCryptoEngine.generateHybridKemKeyPair()
+                newKemPair = generatedKem
+                val generatedSig = PostQuantumCryptoEngine.generateHybridSigningKeyPair()
+                newSigPair = generatedSig
 
                 // 1. Re-wrap existing PQ database passphrase envelope and Password Vault DEK BEFORE committing new keys
                 val newDbEnvelope: String? = com.example.data.AppDatabaseEncrypted.prepareRotatedEnvelopeIfPresent(
                     prefs = prefs,
                     oldKemPrivateKey = oldKemPriv,
                     oldSigPublicKey = oldSigPriv.publicKey(),
-                    newKemPublicKey = newKemPair.publicKey,
-                    newSigPrivateKey = newSigPair.privateKey
+                    newKemPublicKey = generatedKem.publicKey,
+                    newSigPrivateKey = generatedSig.privateKey
                 )
                 val newVaultDekEnvelope: String? = com.example.manager.PasswordVaultManager.prepareRotatedDekEnvelopeIfPresent(
                     prefs = prefs,
                     oldKemPrivateKey = oldKemPriv,
                     oldSigPublicKey = oldSigPriv.publicKey(),
-                    newKemPublicKey = newKemPair.publicKey,
-                    newSigPrivateKey = newSigPair.privateKey
+                    newKemPublicKey = generatedKem.publicKey,
+                    newSigPrivateKey = generatedSig.privateKey
                 )
 
-                val newKemEncoded = newKemPair.privateKey.encode()
-                val newSigEncoded = newSigPair.privateKey.encode()
+                val newKemEncoded = generatedKem.privateKey.encode()
+                val newSigEncoded = generatedSig.privateKey.encode()
                 val newKemB64 = Base64.encodeToString(newKemEncoded, Base64.NO_WRAP)
                 val newSigB64 = Base64.encodeToString(newSigEncoded, Base64.NO_WRAP)
                 PostQuantumCryptoEngine.wipeBytes(newKemEncoded, newSigEncoded)
@@ -417,7 +424,7 @@ object QuantumKeyVault {
                 val extResign = com.example.manager.BrowserExtensionManager.prepareRotatedSignature(
                     prefs = prefs,
                     oldSigPublicKey = oldSigPriv.publicKey(),
-                    newSigPrivateKey = newSigPair.privateKey
+                    newSigPrivateKey = generatedSig.privateKey
                 )
                 if (extResign != null) {
                     editor.putString(extResign.first, extResign.second)
@@ -425,15 +432,13 @@ object QuantumKeyVault {
                 val scriptsResign = com.example.manager.CustomJsToolbarManager.prepareRotatedSignature(
                     prefs = prefs,
                     oldSigPublicKey = oldSigPriv.publicKey(),
-                    newSigPrivateKey = newSigPair.privateKey
+                    newSigPrivateKey = generatedSig.privateKey
                 )
                 if (scriptsResign != null) {
                     editor.putString(scriptsResign.first, scriptsResign.second)
                 }
 
                 if (!editor.commit()) {
-                    newKemPair.privateKey.wipe()
-                    newSigPair.privateKey.wipe()
                     return@synchronized KeyRotationResult(
                         success = false,
                         newEpoch = nextEpoch - 1,
@@ -442,9 +447,10 @@ object QuantumKeyVault {
                     )
                 }
 
-                // Swap in-memory keys and wipe previous key material
-                cachedKemPrivate = newKemPair.privateKey
-                cachedSigPrivate = newSigPair.privateKey
+                // Mark committed before promoting to in-memory cache so finally never wipes live keys.
+                committed = true
+                cachedKemPrivate = generatedKem.privateKey
+                cachedSigPrivate = generatedSig.privateKey
                 cachedKeysPersistent = EncryptedPreferencesManager.isPersistentBacked(prefs) || isRobolectric()
                 oldKemPriv.wipe()
                 oldSigPriv.wipe()
@@ -476,6 +482,11 @@ object QuantumKeyVault {
                     newFingerprint = _posture.value.publicKeyFingerprint,
                     errorMessage = t.message ?: t.javaClass.simpleName
                 )
+            } finally {
+                if (!committed) {
+                    newKemPair?.privateKey?.wipe()
+                    newSigPair?.privateKey?.wipe()
+                }
             }
         }
     }

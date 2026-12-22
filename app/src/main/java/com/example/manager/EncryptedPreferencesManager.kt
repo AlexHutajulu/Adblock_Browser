@@ -49,6 +49,20 @@ object EncryptedPreferencesManager {
         return teeKey to teeKey.isStrongBoxBacked
     }
 
+    private fun createEncryptedPrefs(appContext: Context, masterKey: MasterKey): SharedPreferences =
+        EncryptedSharedPreferences.create(
+            appContext,
+            PREFS_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+
+    private fun buildTeeMasterKey(appContext: Context): MasterKey =
+        MasterKey.Builder(appContext)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+
     fun getPreferences(context: Context): SharedPreferences {
         prefsInstance?.let { return it }
         return synchronized(this) {
@@ -56,15 +70,23 @@ object EncryptedPreferencesManager {
             val appContext = context.applicationContext ?: context
             val encrypted: SharedPreferences? = try {
                 val (masterKey, strongBoxActive) = buildHardwareMasterKey(appContext)
-                isStrongBoxBacked = strongBoxActive
-
-                EncryptedSharedPreferences.create(
-                    appContext,
-                    PREFS_NAME,
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
+                try {
+                    createEncryptedPrefs(appContext, masterKey).also {
+                        isStrongBoxBacked = strongBoxActive
+                    }
+                } catch (strongBoxCreateErr: Exception) {
+                    if (!strongBoxActive) throw strongBoxCreateErr
+                    // Retry once with non-StrongBox TEE MasterKey when OEM StrongBox key succeeds
+                    // to build but fails during EncryptedSharedPreferences.create(...).
+                    Log.w(
+                        TAG,
+                        "EncryptedSharedPreferences failed with StrongBox key, retrying with TEE Keystore: ${strongBoxCreateErr.message}"
+                    )
+                    val teeKey = buildTeeMasterKey(appContext)
+                    createEncryptedPrefs(appContext, teeKey).also {
+                        isStrongBoxBacked = false
+                    }
+                }
             } catch (e: Exception) {
                 isStrongBoxBacked = false
                 Log.w(TAG, "Hardware keystore unavailable, using in-memory preferences only (nothing persisted): ${e.message}")
