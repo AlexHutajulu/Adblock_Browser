@@ -995,12 +995,9 @@ fun CustomWebView(
                             host: String?,
                             realm: String?
                         ) {
-                            val activeProxy = com.example.manager.ExtensionProxyManager.activeProxy.value
-                            if (activeProxy != null &&
-                                activeProxy.username.isNotBlank() &&
-                                handler != null
-                            ) {
-                                handler.proceed(activeProxy.username, activeProxy.password)
+                            val creds = com.example.manager.ExtensionProxyManager.getCredentialsForProxyHost(host)
+                            if (creds != null && handler != null) {
+                                handler.proceed(creds.first, creds.second)
                                 return
                             }
                             super.onReceivedHttpAuthRequest(view, handler, host, realm)

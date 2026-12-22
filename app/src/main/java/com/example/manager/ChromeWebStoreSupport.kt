@@ -8,6 +8,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
 import java.util.Locale
 
 /**
@@ -179,6 +183,293 @@ object ChromeWebStoreSupport {
             ((bytes[offset + 1].toLong() and 0xFFL) shl 8) or
             ((bytes[offset + 2].toLong() and 0xFFL) shl 16) or
             ((bytes[offset + 3].toLong() and 0xFFL) shl 24)
+    }
+
+    data class CrxVerificationResult(
+        val isValid: Boolean,
+        val isSigned: Boolean,
+        val format: String, // "CRX3", "CRX2", "ZIP", "INVALID"
+        val derivedExtensionId: String? = null,
+        val matchedExpectedId: Boolean = false,
+        val zipBytes: ByteArray? = null,
+        val reason: String = ""
+    )
+
+    private val CRX3_SIGNED_DATA_PREFIX = "CRX3 SignedData\u0000".toByteArray(Charsets.US_ASCII)
+    private const val MAX_PROTO_FIELDS = 128
+
+    private data class ProtoField(val fieldNumber: Int, val wireType: Int, val bytesValue: ByteArray?)
+
+    private fun readVarint(buf: ByteArray, start: Int, end: Int): Pair<Long, Int>? {
+        var result = 0L
+        var shift = 0
+        var idx = start
+        while (idx < end && shift < 64) {
+            val b = buf[idx].toInt() and 0xFF
+            idx++
+            result = result or ((b and 0x7F).toLong() shl shift)
+            if ((b and 0x80) == 0) return result to idx
+            shift += 7
+        }
+        return null
+    }
+
+    private fun parseProtoLengthDelimitedFields(buf: ByteArray): List<ProtoField>? {
+        val fields = mutableListOf<ProtoField>()
+        var pos = 0
+        val end = buf.size
+        while (pos < end) {
+            if (fields.size >= MAX_PROTO_FIELDS) return null
+            val (tag, afterTag) = readVarint(buf, pos, end) ?: return null
+            if (tag <= 0) return null
+            val fieldNumLong = tag ushr 3
+            if (fieldNumLong <= 0 || fieldNumLong > Int.MAX_VALUE.toLong()) return null
+            val wireType = (tag and 0x7L).toInt()
+            pos = afterTag
+            when (wireType) {
+                0 -> { // varint
+                    val (_, next) = readVarint(buf, pos, end) ?: return null
+                    pos = next
+                    fields.add(ProtoField(fieldNumLong.toInt(), wireType, null))
+                }
+                1 -> { // 64-bit
+                    if (end - pos < 8) return null
+                    pos += 8
+                    fields.add(ProtoField(fieldNumLong.toInt(), wireType, null))
+                }
+                2 -> { // length-delimited
+                    val (lenLong, afterLen) = readVarint(buf, pos, end) ?: return null
+                    if (lenLong < 0 || lenLong > (end - afterLen).toLong()) return null
+                    val len = lenLong.toInt()
+                    val slice = buf.copyOfRange(afterLen, afterLen + len)
+                    pos = afterLen + len
+                    fields.add(ProtoField(fieldNumLong.toInt(), wireType, slice))
+                }
+                5 -> { // 32-bit
+                    if (end - pos < 4) return null
+                    pos += 4
+                    fields.add(ProtoField(fieldNumLong.toInt(), wireType, null))
+                }
+                else -> return null
+            }
+        }
+        return fields
+    }
+
+    /**
+     * Derives the canonical 32-character Chrome extension ID (`a`–`p`) from a DER X.509 public key:
+     * first 16 bytes of `SHA-256(publicKey)` encoded as nibbles mapped to `'a' + nibble`.
+     */
+    fun deriveExtensionIdFromPublicKey(publicKeyDer: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(publicKeyDer)
+        val out = CharArray(32)
+        for (i in 0 until 16) {
+            val b = digest[i].toInt() and 0xFF
+            out[i * 2] = ('a'.code + (b ushr 4)).toChar()
+            out[i * 2 + 1] = ('a'.code + (b and 0x0F)).toChar()
+        }
+        return String(out)
+    }
+
+    private fun bytesToExtensionId(crxIdBytes: ByteArray): String? {
+        if (crxIdBytes.size != 16) return null
+        val out = CharArray(32)
+        for (i in 0 until 16) {
+            val b = crxIdBytes[i].toInt() and 0xFF
+            out[i * 2] = ('a'.code + (b ushr 4)).toChar()
+            out[i * 2 + 1] = ('a'.code + (b and 0x0F)).toChar()
+        }
+        return String(out)
+    }
+
+    private fun uint32LE(value: Int): ByteArray = byteArrayOf(
+        (value and 0xFF).toByte(),
+        ((value ushr 8) and 0xFF).toByte(),
+        ((value ushr 16) and 0xFF).toByte(),
+        ((value ushr 24) and 0xFF).toByte()
+    )
+
+    private fun verifyJcaSignature(
+        keyAlg: String,
+        sigAlg: String,
+        pubKeyDer: ByteArray,
+        signatureBytes: ByteArray,
+        chunks: List<ByteArray>
+    ): Boolean = try {
+        val pubKey = KeyFactory.getInstance(keyAlg).generatePublic(X509EncodedKeySpec(pubKeyDer))
+        val verifier = Signature.getInstance(sigAlg)
+        verifier.initVerify(pubKey)
+        for (chunk in chunks) {
+            if (chunk.isNotEmpty()) verifier.update(chunk)
+        }
+        verifier.verify(signatureBytes)
+    } catch (_: Throwable) {
+        false
+    }
+
+    /**
+     * Cryptographically verifies CRX3 (`Cr24` v3 protobuf) or CRX2 (`Cr24` v2 RSA) headers against
+     * the embedded ZIP payload and optional [expectedExtensionId].
+     */
+    fun verifyCrxSignature(
+        rawBytes: ByteArray,
+        expectedExtensionId: String? = null
+    ): CrxVerificationResult {
+        val normalizedExpected = expectedExtensionId?.trim()?.lowercase(Locale.US)?.takeIf {
+            CHROME_EXT_ID_REGEX.matches(it)
+        }
+        if (rawBytes.size < 4 || rawBytes.size > MAX_BINARY_PACKAGE_BYTES) {
+            return CrxVerificationResult(false, false, "INVALID", reason = "Package size out of bounds")
+        }
+        if (isZipMagic(rawBytes, 0)) {
+            return CrxVerificationResult(
+                isValid = normalizedExpected == null,
+                isSigned = false,
+                format = "ZIP",
+                matchedExpectedId = false,
+                zipBytes = rawBytes,
+                reason = if (normalizedExpected != null) "Unsigned ZIP rejected for store install" else "Unsigned local ZIP"
+            )
+        }
+        if (!isCrxMagic(rawBytes)) {
+            return CrxVerificationResult(false, false, "INVALID", reason = "Unrecognized CRX magic header")
+        }
+
+        val version = readUint32LE(rawBytes, 4)
+        return when (version) {
+            3L -> verifyCrx3(rawBytes, normalizedExpected)
+            2L -> verifyCrx2(rawBytes, normalizedExpected)
+            else -> CrxVerificationResult(false, false, "INVALID", reason = "Unsupported CRX version: $version")
+        }
+    }
+
+    private fun verifyCrx3(rawBytes: ByteArray, expectedId: String?): CrxVerificationResult {
+        if (rawBytes.size < 12) {
+            return CrxVerificationResult(false, false, "CRX3", reason = "Truncated CRX3 header")
+        }
+        val headerSizeLong = readUint32LE(rawBytes, 8)
+        if (headerSizeLong < 0 || headerSizeLong > MAX_CRX_HEADER_BYTES) {
+            return CrxVerificationResult(false, false, "CRX3", reason = "CRX3 header size out of bounds")
+        }
+        val zipOffsetLong = 12L + headerSizeLong
+        if (zipOffsetLong >= rawBytes.size.toLong() || zipOffsetLong > Int.MAX_VALUE.toLong()) {
+            return CrxVerificationResult(false, false, "CRX3", reason = "Truncated CRX3 payload")
+        }
+        val zipOffset = zipOffsetLong.toInt()
+        if (!isZipMagic(rawBytes, zipOffset)) {
+            return CrxVerificationResult(false, false, "CRX3", reason = "Missing ZIP payload after CRX3 header")
+        }
+        val headerBytes = rawBytes.copyOfRange(12, zipOffset)
+        val zipBytes = rawBytes.copyOfRange(zipOffset, rawBytes.size)
+
+        val topFields = parseProtoLengthDelimitedFields(headerBytes)
+            ?: return CrxVerificationResult(false, false, "CRX3", reason = "Malformed CRX3 protobuf header")
+
+        val signedHeaderData = topFields.firstOrNull { it.fieldNumber == 10000 && it.wireType == 2 }?.bytesValue
+            ?: return CrxVerificationResult(false, false, "CRX3", reason = "Missing CRX3 signed_header_data")
+        val signedDataFields = parseProtoLengthDelimitedFields(signedHeaderData)
+            ?: return CrxVerificationResult(false, false, "CRX3", reason = "Malformed CRX3 SignedData")
+        val crxIdBytes = signedDataFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }?.bytesValue
+            ?: return CrxVerificationResult(false, false, "CRX3", reason = "Missing crx_id in CRX3 SignedData")
+        val headerCrxId = bytesToExtensionId(crxIdBytes)
+            ?: return CrxVerificationResult(false, false, "CRX3", reason = "Invalid crx_id length")
+
+        if (expectedId != null && headerCrxId != expectedId) {
+            return CrxVerificationResult(
+                isValid = false,
+                isSigned = true,
+                format = "CRX3",
+                derivedExtensionId = headerCrxId,
+                matchedExpectedId = false,
+                reason = "CRX3 header crx_id mismatch"
+            )
+        }
+
+        val signedChunks = listOf(
+            CRX3_SIGNED_DATA_PREFIX,
+            uint32LE(signedHeaderData.size),
+            signedHeaderData,
+            zipBytes
+        )
+
+        var anyValidProof = false
+        var matchedProofId: String? = null
+        val proofEntries = topFields.filter { (it.fieldNumber == 2 || it.fieldNumber == 3) && it.wireType == 2 && it.bytesValue != null }
+        for (proof in proofEntries) {
+            val proofFields = parseProtoLengthDelimitedFields(proof.bytesValue!!) ?: continue
+            val pubKey = proofFields.firstOrNull { it.fieldNumber == 1 && it.wireType == 2 }?.bytesValue ?: continue
+            val sigBytes = proofFields.firstOrNull { it.fieldNumber == 2 && it.wireType == 2 }?.bytesValue ?: continue
+            val ok = if (proof.fieldNumber == 2) {
+                verifyJcaSignature("RSA", "SHA256withRSA", pubKey, sigBytes, signedChunks)
+            } else {
+                verifyJcaSignature("EC", "SHA256withECDSA", pubKey, sigBytes, signedChunks)
+            }
+            if (ok) {
+                val proofId = deriveExtensionIdFromPublicKey(pubKey)
+                anyValidProof = true
+                if (proofId == headerCrxId) {
+                    matchedProofId = proofId
+                    break
+                }
+            }
+        }
+
+        if (!anyValidProof) {
+            return CrxVerificationResult(false, true, "CRX3", headerCrxId, false, reason = "No valid CRX3 signature proof found")
+        }
+        if (matchedProofId == null) {
+            return CrxVerificationResult(false, true, "CRX3", headerCrxId, false, reason = "Valid CRX3 proof does not match crx_id")
+        }
+        val expectedMatched = expectedId == null || matchedProofId == expectedId
+        return CrxVerificationResult(
+            isValid = expectedMatched,
+            isSigned = true,
+            format = "CRX3",
+            derivedExtensionId = matchedProofId,
+            matchedExpectedId = expectedId != null && expectedMatched,
+            zipBytes = if (expectedMatched) zipBytes else null,
+            reason = if (expectedMatched) "Verified CRX3 signature" else "CRX3 ID mismatch"
+        )
+    }
+
+    private fun verifyCrx2(rawBytes: ByteArray, expectedId: String?): CrxVerificationResult {
+        if (rawBytes.size < 16) {
+            return CrxVerificationResult(false, false, "CRX2", reason = "Truncated CRX2 header")
+        }
+        val pubKeyLenLong = readUint32LE(rawBytes, 8)
+        val sigLenLong = readUint32LE(rawBytes, 12)
+        if (pubKeyLenLong <= 0 || sigLenLong <= 0 || pubKeyLenLong + sigLenLong > MAX_CRX_HEADER_BYTES) {
+            return CrxVerificationResult(false, false, "CRX2", reason = "CRX2 header size out of bounds")
+        }
+        val zipOffsetLong = 16L + pubKeyLenLong + sigLenLong
+        if (zipOffsetLong >= rawBytes.size.toLong() || zipOffsetLong > Int.MAX_VALUE.toLong()) {
+            return CrxVerificationResult(false, false, "CRX2", reason = "Truncated CRX2 payload")
+        }
+        val pubKeyEnd = 16 + pubKeyLenLong.toInt()
+        val zipOffset = zipOffsetLong.toInt()
+        if (!isZipMagic(rawBytes, zipOffset)) {
+            return CrxVerificationResult(false, false, "CRX2", reason = "Missing ZIP payload after CRX2 header")
+        }
+        val pubKey = rawBytes.copyOfRange(16, pubKeyEnd)
+        val sigBytes = rawBytes.copyOfRange(pubKeyEnd, zipOffset)
+        val zipBytes = rawBytes.copyOfRange(zipOffset, rawBytes.size)
+        val derivedId = deriveExtensionIdFromPublicKey(pubKey)
+
+        val sigOk = verifyJcaSignature("RSA", "SHA1withRSA", pubKey, sigBytes, listOf(zipBytes)) ||
+            verifyJcaSignature("RSA", "SHA256withRSA", pubKey, sigBytes, listOf(zipBytes))
+        if (!sigOk) {
+            return CrxVerificationResult(false, true, "CRX2", derivedId, false, reason = "Invalid CRX2 RSA signature")
+        }
+        val expectedMatched = expectedId == null || derivedId == expectedId
+        return CrxVerificationResult(
+            isValid = expectedMatched,
+            isSigned = true,
+            format = "CRX2",
+            derivedExtensionId = derivedId,
+            matchedExpectedId = expectedId != null && expectedMatched,
+            zipBytes = if (expectedMatched) zipBytes else null,
+            reason = if (expectedMatched) "Verified CRX2 signature" else "CRX2 extension ID mismatch"
+        )
     }
 
     /**

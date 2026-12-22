@@ -488,11 +488,79 @@ fun ChromeExtensionsHubDialog(
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.primary
                                                     )
+                                                    if (ext.sourceType == ExtensionSourceType.EXTERNAL_FILE && !ext.isSignatureVerified) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = MaterialTheme.colorScheme.errorContainer
+                                                        ) {
+                                                            Text(
+                                                                text = stringResource(R.string.ext_unverified_badge),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                var pendingCapabilityConfirm by remember(ext.id) { mutableStateOf(false) }
+                                                val hasBroadMatches = ext.matches.any { m ->
+                                                    m == "*" || m == "<all_urls>" || m == "*://*/*"
+                                                }
+                                                val hasSensitiveCaps = ext.sourceType == ExtensionSourceType.EXTERNAL_FILE &&
+                                                    (ext.hasProxyPermission || ext.backgroundJs.isNotBlank() || hasBroadMatches)
+                                                if (pendingCapabilityConfirm) {
+                                                    AlertDialog(
+                                                        onDismissRequest = { pendingCapabilityConfirm = false },
+                                                        properties = DialogProperties(
+                                                            securePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(extHubAllowCapture)
+                                                        ),
+                                                        title = { Text(stringResource(R.string.ext_capability_warning_title)) },
+                                                        text = {
+                                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                                Text(stringResource(R.string.ext_capability_warning_body, ext.name))
+                                                                if (ext.hasProxyPermission) {
+                                                                    Text(
+                                                                        text = "• " + stringResource(R.string.ext_capability_proxy),
+                                                                        style = MaterialTheme.typography.bodySmall
+                                                                    )
+                                                                }
+                                                                if (ext.backgroundJs.isNotBlank()) {
+                                                                    Text(
+                                                                        text = "• " + stringResource(R.string.ext_capability_background),
+                                                                        style = MaterialTheme.typography.bodySmall
+                                                                    )
+                                                                }
+                                                                if (hasBroadMatches) {
+                                                                    Text(
+                                                                        text = "• " + stringResource(R.string.ext_capability_all_sites),
+                                                                        style = MaterialTheme.typography.bodySmall
+                                                                    )
+                                                                }
+                                                            }
+                                                        },
+                                                        confirmButton = {
+                                                            Button(onClick = {
+                                                                pendingCapabilityConfirm = false
+                                                                viewModel.toggleExtensionEnabled(ext.id)
+                                                            }) {
+                                                                Text(stringResource(R.string.ext_capability_enable))
+                                                            }
+                                                        },
+                                                        dismissButton = {
+                                                            TextButton(onClick = { pendingCapabilityConfirm = false }) {
+                                                                Text(stringResource(R.string.action_cancel))
+                                                            }
+                                                        }
+                                                    )
                                                 }
                                                 Switch(
                                                     checked = ext.isEnabled,
-                                                    onCheckedChange = {
-                                                        viewModel.toggleExtensionEnabled(ext.id)
+                                                    onCheckedChange = { wantEnable ->
+                                                        if (wantEnable && hasSensitiveCaps) {
+                                                            pendingCapabilityConfirm = true
+                                                        } else {
+                                                            viewModel.toggleExtensionEnabled(ext.id)
+                                                        }
                                                     }
                                                 )
                                             }
@@ -1167,7 +1235,8 @@ private fun attachExtensionWebMessageBridge(
     extension: BrowserExtension,
     viewModel: BrowserViewModel?,
     activeWebView: WebView?,
-    context: Context
+    context: Context,
+    onProxyChangeRequested: ((org.json.JSONObject, com.example.manager.ParsedProxySettings) -> Unit)? = null
 ) {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
     val extKey = extension.chromeStoreId.ifBlank { extension.id }
@@ -1199,13 +1268,18 @@ private fun attachExtensionWebMessageBridge(
                     }
                     "proxy_set" -> {
                         if (!extension.hasProxyPermission) return@addWebMessageListener
+                        val parsedProxy = ExtensionProxyManager.parseChromeProxyConfig(payload)
+                            ?: return@addWebMessageListener
                         mainHandler.post {
-                            ExtensionProxyManager.applyChromeProxyConfig(
-                                extensionId = extension.id,
-                                extensionName = extension.name,
-                                configObj = payload
-                            ) { _, statusMsg ->
-                                Toast.makeText(appCtx, "${extension.name}: $statusMsg", Toast.LENGTH_SHORT).show()
+                            if (parsedProxy.mode == "direct" || parsedProxy.mode == "system" || parsedProxy.mode == "auto_detect") {
+                                ExtensionProxyManager.clearProxyOverride(extension.id) {
+                                    Toast.makeText(appCtx, "${extension.name}: Proxy diputuskan", Toast.LENGTH_SHORT).show()
+                                }
+                            } else if (onProxyChangeRequested != null) {
+                                // Require explicit user confirmation before routing WebView traffic through an extension proxy.
+                                onProxyChangeRequested(payload, parsedProxy)
+                            } else {
+                                ExtensionProxyManager.clearProxyOverride(extension.id)
                             }
                         }
                     }
@@ -1348,7 +1422,7 @@ fun TopToolbarExtensionStrip(
                     badge = {
                         if (activeProxy != null) {
                             Badge(containerColor = Color(0xFF22C55E)) {
-                                Text("VPN", fontSize = 8.sp, color = Color.White)
+                                Text(stringResource(R.string.ext_vpn_badge), fontSize = 8.sp, color = Color.White)
                             }
                         } else if (enabledExtensions.isNotEmpty()) {
                             Badge { Text(enabledExtensions.size.toString(), fontSize = 9.sp) }
@@ -1686,6 +1760,50 @@ fun ExtensionPopupDialog(
     var proxyServerInput by remember { mutableStateOf(activeProxy?.takeIf { it.extensionId == extension.id }?.primaryEndpointLabel ?: "") }
     var proxyUserInput by remember { mutableStateOf("") }
     var proxyPassInput by remember { mutableStateOf("") }
+    var pendingProxyConfirm by remember { mutableStateOf<Pair<org.json.JSONObject, com.example.manager.ParsedProxySettings>?>(null) }
+
+    pendingProxyConfirm?.let { (rawPayload, parsed) ->
+        val endpointDesc = parsed.endpoints.joinToString(", ") { it.toProxyRuleUrl() }.ifBlank { parsed.mode }
+        val hasHttpCleartext = parsed.endpoints.any { it.scheme.equals("http", ignoreCase = true) }
+        AlertDialog(
+            onDismissRequest = { pendingProxyConfirm = null },
+            properties = DialogProperties(
+                securePolicy = com.example.manager.ScreenCaptureGuard.resolveSecureFlagPolicy(allowScreenCapture)
+            ),
+            title = { Text(stringResource(R.string.ext_proxy_confirm_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.ext_proxy_confirm_body, extension.name, endpointDesc))
+                    if (hasHttpCleartext) {
+                        Text(
+                            text = stringResource(R.string.ext_proxy_confirm_http_warning),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingProxyConfirm = null
+                    ExtensionProxyManager.applyChromeProxyConfig(
+                        extensionId = extension.id,
+                        extensionName = extension.name,
+                        configObj = rawPayload
+                    ) { _, statusMsg ->
+                        Toast.makeText(context, "${extension.name}: $statusMsg", Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Text(stringResource(R.string.ext_proxy_confirm_allow))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingProxyConfirm = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 
     DisposableEffect(extension.id) {
         onDispose {
@@ -1932,7 +2050,10 @@ fun ExtensionPopupDialog(
                                     extension = extension,
                                     viewModel = viewModel,
                                     activeWebView = activeWebView,
-                                    context = ctx
+                                    context = ctx,
+                                    onProxyChangeRequested = { rawPayload, parsed ->
+                                        pendingProxyConfirm = rawPayload to parsed
+                                    }
                                 )
                                 webViewClient = object : android.webkit.WebViewClient() {
                                     override fun shouldOverrideUrlLoading(

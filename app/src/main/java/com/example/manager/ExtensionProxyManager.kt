@@ -33,12 +33,19 @@ data class ActiveExtensionProxy(
     val mode: String,
     val endpoints: List<ExtensionProxyEndpoint>,
     val bypassList: List<String> = emptyList(),
-    val username: String = "",
-    val password: String = "",
+    val hasAuthCredentials: Boolean = false,
     val connectedAtMs: Long = System.currentTimeMillis()
 ) {
     val primaryEndpointLabel: String
         get() = endpoints.firstOrNull()?.toProxyRuleUrl() ?: mode
+
+    fun matchesProxyHost(host: String?): Boolean {
+        val clean = host?.trim()?.lowercase(Locale.US)?.removeSurrounding("[", "]").orEmpty()
+        if (clean.isEmpty()) return false
+        return endpoints.any { ep ->
+            ep.host.trim().lowercase(Locale.US).removeSurrounding("[", "]") == clean
+        }
+    }
 }
 
 /**
@@ -59,6 +66,46 @@ object ExtensionProxyManager {
 
     private val _activeProxy = MutableStateFlow<ActiveExtensionProxy?>(null)
     val activeProxy: StateFlow<ActiveExtensionProxy?> = _activeProxy.asStateFlow()
+
+    private val credentialLock = Any()
+    private var proxyUsernameChars: CharArray? = null
+    private var proxyPasswordChars: CharArray? = null
+
+    private fun storeCredentials(username: String, password: String) {
+        synchronized(credentialLock) {
+            wipeCredentialsLocked()
+            if (username.isNotBlank()) {
+                proxyUsernameChars = username.toCharArray()
+                proxyPasswordChars = password.toCharArray()
+            }
+        }
+    }
+
+    private fun wipeCredentialsLocked() {
+        proxyUsernameChars?.let { java.util.Arrays.fill(it, '\u0000') }
+        proxyPasswordChars?.let { java.util.Arrays.fill(it, '\u0000') }
+        proxyUsernameChars = null
+        proxyPasswordChars = null
+    }
+
+    fun wipeCredentials() {
+        synchronized(credentialLock) {
+            wipeCredentialsLocked()
+        }
+    }
+
+    /**
+     * Returns proxy credentials only if [host] matches an active proxy endpoint host.
+     */
+    fun getCredentialsForProxyHost(host: String?): Pair<String, String>? {
+        val active = _activeProxy.value ?: return null
+        if (!active.hasAuthCredentials || !active.matchesProxyHost(host)) return null
+        return synchronized(credentialLock) {
+            val u = proxyUsernameChars ?: return@synchronized null
+            val p = proxyPasswordChars ?: CharArray(0)
+            String(u) to String(p)
+        }
+    }
 
     /**
      * Parses a Chrome `chrome.proxy.ProxyConfig` JSON object (`fixed_servers`, `pac_script`,
@@ -253,8 +300,7 @@ object ExtensionProxyManager {
             mode = mode,
             endpoints = endpoints,
             bypassList = bypassList,
-            username = username,
-            password = password
+            hasAuthCredentials = username.isNotBlank()
         )
         if (!isProxyOverrideSupported()) {
             onComplete?.invoke(false, "WebView perangkat tidak mendukung Proxy Override")
@@ -267,6 +313,7 @@ object ExtensionProxyManager {
             }
             builder.addBypassRule("localhost")
             builder.addBypassRule("127.0.0.1")
+            builder.addBypassRule("::1")
             builder.addBypassRule("extension.local")
             bypassList.forEach { rule ->
                 if (rule.isNotBlank() && rule != "<local>") {
@@ -275,13 +322,17 @@ object ExtensionProxyManager {
             }
             val config = builder.build()
             val directExecutor = Executor { r -> r.run() }
+            storeCredentials(username, password)
             ProxyController.getInstance().setProxyOverride(config, directExecutor) {
                 _activeProxy.value = activeState
-                Log.i(TAG, "Applied WebView proxy override for $extensionName -> ${activeState.primaryEndpointLabel}")
+                if (com.example.BuildConfig.DEBUG) {
+                    Log.d(TAG, "Applied WebView proxy override for $extensionName -> ${activeState.primaryEndpointLabel}")
+                }
                 onComplete?.invoke(true, "Terhubung ke ${activeState.primaryEndpointLabel}")
             }
             true
         } catch (e: Throwable) {
+            wipeCredentials()
             Log.w(TAG, "Failed to apply WebView proxy override: ${e.message}")
             onComplete?.invoke(false, "Gagal menerapkan proxy: ${e.message}")
             false
@@ -297,6 +348,7 @@ object ExtensionProxyManager {
             onComplete?.invoke(true)
             return
         }
+        wipeCredentials()
         _activeProxy.value = null
         if (!isProxyOverrideSupported()) {
             onComplete?.invoke(true)
@@ -305,7 +357,9 @@ object ExtensionProxyManager {
         try {
             val directExecutor = Executor { r -> r.run() }
             ProxyController.getInstance().clearProxyOverride(directExecutor) {
-                Log.i(TAG, "Cleared WebView proxy override")
+                if (com.example.BuildConfig.DEBUG) {
+                    Log.d(TAG, "Cleared WebView proxy override")
+                }
                 onComplete?.invoke(true)
             }
         } catch (e: Throwable) {

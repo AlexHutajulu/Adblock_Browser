@@ -544,4 +544,16 @@
     <string name="ext_home_theme_active">Tema: %1$s</string>
     <string name="ext_home_theme_default">Beranda Standar</string>
     <string name="ext_popup_run_on_page">Jalankan di Halaman Ini</string>
+    <string name="ext_vpn_badge">VPN</string>
+    <string name="ext_proxy_confirm_title">Konfirmasi Proxy Ekstensi</string>
+    <string name="ext_proxy_confirm_body">Ekstensi %1$s meminta mengarahkan lalu lintas WebView melalui proxy %2$s.</string>
+    <string name="ext_proxy_confirm_http_warning">Peringatan: koneksi proxy HTTP tidak terenkripsi. Kredensial dan metadata dapat terbaca di jaringan.</string>
+    <string name="ext_proxy_confirm_allow">Izinkan</string>
+    <string name="ext_unverified_badge">Tidak Terverifikasi</string>
+    <string name="ext_capability_warning_title">Tinjau Izin Ekstensi</string>
+    <string name="ext_capability_warning_body">Ekstensi impor lokal %1$s memiliki kapabilitas sensitif berikut:</string>
+    <string name="ext_capability_proxy">Akses proxy/VPN (dapat mengarahkan seluruh lalu lintas WebView)</string>
+    <string name="ext_capability_background">Skrip latar belakang (background script / service worker)</string>
+    <string name="ext_capability_all_sites">Akses ke semua situs web (&lt;all_urls&gt; / *)</string>
+    <string name="ext_capability_enable">Tetap Aktifkan</string>
 </resources>

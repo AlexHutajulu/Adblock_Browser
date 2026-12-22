@@ -3205,6 +3205,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             copy
         }
         remaining.forEach { it.safeDestroy() }
+        com.example.manager.ExtensionProxyManager.clearProxyOverride()
         com.example.manager.DolbyMediaEngine.releaseNativeEffects()
     }
 

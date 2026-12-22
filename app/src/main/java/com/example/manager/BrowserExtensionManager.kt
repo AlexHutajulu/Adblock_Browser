@@ -61,7 +61,8 @@ data class BrowserExtension(
     val themeAccentColor: String = "",
     val themeBgImageDataUri: String = "",
     val backgroundJs: String = "",
-    val hasProxyPermission: Boolean = false
+    val hasProxyPermission: Boolean = false,
+    val isSignatureVerified: Boolean = false
 ) {
     val hasTheme: Boolean
         get() = themeNtpBgColor.isNotBlank() || themeBgImageDataUri.isNotBlank() || themeToolbarColor.isNotBlank()
@@ -668,6 +669,7 @@ object BrowserExtensionManager {
                 if (ext.themeBgImageDataUri.isNotBlank()) put("themeBgImageDataUri", ext.themeBgImageDataUri)
                 if (ext.backgroundJs.isNotBlank()) put("backgroundJs", ext.backgroundJs)
                 if (ext.hasProxyPermission) put("hasProxyPermission", true)
+                if (ext.isSignatureVerified) put("isSignatureVerified", true)
             }
             arr.put(obj)
         }
@@ -797,7 +799,8 @@ object BrowserExtensionManager {
                         themeAccentColor = themeAccentColor,
                         themeBgImageDataUri = themeBgImageDataUri,
                         backgroundJs = backgroundJs,
-                        hasProxyPermission = hasProxyPermission
+                        hasProxyPermission = hasProxyPermission,
+                        isSignatureVerified = obj.optBoolean("isSignatureVerified", false)
                     )
                 )
             }
@@ -1471,13 +1474,20 @@ object BrowserExtensionManager {
         displayName: String,
         sourceType: ExtensionSourceType,
         sourceUrl: String = "",
-        chromeStoreId: String = ""
+        chromeStoreId: String = "",
+        signatureVerified: Boolean = false
     ): List<BrowserExtension> {
         val zipBytes = ChromeWebStoreSupport.extractZipBytesFromPackage(rawBytes) ?: return emptyList()
 
-        // Pass 1: Locate manifest.json only (zero memory allocated for unrelated files).
-        var manifestContent: String? = null
+        // Pass 1: Locate manifest.json strictly (prefer root manifest.json; reject duplicate manifests).
+        var rootManifestContent: String? = null
+        var rootManifestCount = 0
+        var nestedManifestContent: String? = null
+        var nestedManifestName: String? = null
+        var nestedManifestCount = 0
         var manifestEntryName = "manifest.json"
+        var totalDecompressedTextBytes = 0L
+        var totalDecompressedBinaryBytes = 0L
         ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
             var entryCount = 0
             var entry = zis.nextEntry
@@ -1487,17 +1497,45 @@ object BrowserExtensionManager {
                 }
                 if (!entry.isDirectory) {
                     val entryName = sanitizeZipEntryName(entry.name)
-                    if (entryName != null && (entryName.equals("manifest.json", true) || entryName.endsWith("/manifest.json", true))) {
-                        val bytes = readZipEntryBoundedOrNull(zis, MAX_MANIFEST_BYTES)
-                        if (bytes != null) {
-                            manifestContent = String(bytes, Charsets.UTF_8)
-                            manifestEntryName = entryName
+                    if (entryName != null) {
+                        val isRootManifest = entryName.equals("manifest.json", true)
+                        val isNestedManifest = !isRootManifest && entryName.endsWith("/manifest.json", true)
+                        if (isRootManifest || isNestedManifest) {
+                            val bytes = readZipEntryBoundedOrNull(zis, MAX_MANIFEST_BYTES)
+                                ?: throw SecurityException("Ukuran manifest.json melebihi batas aman")
+                            totalDecompressedTextBytes += bytes.size
+                            if (totalDecompressedTextBytes > MAX_TOTAL_ARCHIVE_BYTES) {
+                                throw SecurityException("Total ukuran arsip ekstensi melebihi batas memori aman")
+                            }
+                            val text = String(bytes, Charsets.UTF_8)
+                            if (isRootManifest) {
+                                rootManifestCount++
+                                if (rootManifestCount > 1) {
+                                    throw SecurityException("Arsip ekstensi mengandung manifest.json root duplikat")
+                                }
+                                rootManifestContent = text
+                                manifestEntryName = entryName
+                            } else {
+                                nestedManifestCount++
+                                nestedManifestContent = text
+                                nestedManifestName = entryName
+                            }
                         }
                     }
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
             }
+        }
+
+        val manifestContent: String? = when {
+            rootManifestContent != null -> rootManifestContent
+            nestedManifestCount > 1 -> throw SecurityException("Arsip ekstensi mengandung beberapa manifest.json yang ambigu")
+            nestedManifestContent != null -> {
+                manifestEntryName = nestedManifestName ?: "manifest.json"
+                nestedManifestContent
+            }
+            else -> null
         }
 
         val filesMap = mutableMapOf<String, String>()
@@ -1590,8 +1628,8 @@ object BrowserExtensionManager {
             } catch (_: Exception) {}
 
             // Pass 2: Extract only manifest-referenced scripts, styles, HTML pages, locales, icons, and theme images.
-            var cumulativeTextBytes = foundManifest.toByteArray(Charsets.UTF_8).size
-            var cumulativeBinaryBytes = 0
+            var cumulativeTextBytes = totalDecompressedTextBytes.coerceAtMost(MAX_TOTAL_ARCHIVE_BYTES.toLong()).toInt()
+            var cumulativeBinaryBytes = totalDecompressedBinaryBytes.coerceAtMost(MAX_TOTAL_BINARY_ASSETS_BYTES.toLong()).toInt()
             var fallbackLocaleRead = false
             ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
                 var entry = zis.nextEntry
@@ -1688,7 +1726,11 @@ object BrowserExtensionManager {
             if (ext != null) {
                 return listOf(
                     enforceExternalImportSafety(
-                        ext.copy(sourceType = sourceType, sourceUrl = sourceUrl)
+                        ext.copy(
+                            sourceType = sourceType,
+                            sourceUrl = sourceUrl,
+                            isSignatureVerified = signatureVerified
+                        )
                     )
                 )
             }
@@ -1754,10 +1796,12 @@ object BrowserExtensionManager {
                     lowerName.endsWith(".xpi") ||
                     ChromeWebStoreSupport.isBinaryExtensionArchive(rawBytes)
                 ) {
+                    val sigResult = ChromeWebStoreSupport.verifyCrxSignature(rawBytes, expectedExtensionId = null)
                     parseExtensionFromArchiveBytes(
                         rawBytes = rawBytes,
                         displayName = displayName,
-                        sourceType = ExtensionSourceType.EXTERNAL_FILE
+                        sourceType = ExtensionSourceType.EXTERNAL_FILE,
+                        signatureVerified = sigResult.isSigned && sigResult.isValid
                     )
                 } else {
                     if (rawBytes.size > MAX_RAW_EXTENSION_BYTES) {
@@ -1911,12 +1955,28 @@ object BrowserExtensionManager {
                     fileName.endsWith(".zip", true) ||
                     fileName.endsWith(".xpi", true)
                 ) {
+                    val sigResult = ChromeWebStoreSupport.verifyCrxSignature(
+                        rawBytes = downloadedBytes,
+                        expectedExtensionId = detectedStoreId
+                    )
+                    if (detectedStoreId != null && !sigResult.isValid) {
+                        SecurityLogger.logTamperDetected(
+                            TAG,
+                            "Rejected Chrome Web Store package for $detectedStoreId: ${sigResult.reason}"
+                        )
+                        return@withContext Result.failure(
+                            SecurityException("Verifikasi tanda tangan CRX gagal: ${sigResult.reason}")
+                        )
+                    }
+                    val verifiedFlag = sigResult.isSigned && sigResult.isValid &&
+                        (detectedStoreId == null || sigResult.matchedExpectedId)
                     parseExtensionFromArchiveBytes(
                         rawBytes = downloadedBytes,
                         displayName = fileName,
                         sourceType = ExtensionSourceType.EXTERNAL_URL,
                         sourceUrl = displayUrl,
-                        chromeStoreId = detectedStoreId.orEmpty()
+                        chromeStoreId = detectedStoreId.orEmpty(),
+                        signatureVerified = verifiedFlag
                     )
                 } else {
                     if (downloadedBytes.size > MAX_RAW_EXTENSION_BYTES) {

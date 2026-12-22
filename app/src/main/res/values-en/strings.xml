@@ -544,4 +544,16 @@
     <string name="ext_home_theme_active">Theme: %1$s</string>
     <string name="ext_home_theme_default">Default Home</string>
     <string name="ext_popup_run_on_page">Run on This Page</string>
+    <string name="ext_vpn_badge">VPN</string>
+    <string name="ext_proxy_confirm_title">Confirm Extension Proxy</string>
+    <string name="ext_proxy_confirm_body">Extension %1$s requests routing WebView traffic through proxy %2$s.</string>
+    <string name="ext_proxy_confirm_http_warning">Warning: HTTP proxy connections are unencrypted. Credentials and metadata may be exposed on the network.</string>
+    <string name="ext_proxy_confirm_allow">Allow</string>
+    <string name="ext_unverified_badge">Unverified</string>
+    <string name="ext_capability_warning_title">Review Extension Permissions</string>
+    <string name="ext_capability_warning_body">Locally imported extension %1$s requests the following sensitive capabilities:</string>
+    <string name="ext_capability_proxy">Proxy/VPN access (can route all WebView traffic)</string>
+    <string name="ext_capability_background">Background script / service worker</string>
+    <string name="ext_capability_all_sites">Access to all websites (&lt;all_urls&gt; / *)</string>
+    <string name="ext_capability_enable">Enable Anyway</string>
 </resources>
