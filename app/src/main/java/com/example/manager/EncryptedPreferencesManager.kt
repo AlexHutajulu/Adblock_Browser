@@ -63,35 +63,48 @@ object EncryptedPreferencesManager {
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
 
+    /**
+     * Resolves an encrypted preferences instance trying StrongBox first and retrying once with a
+     * non-StrongBox TEE key if `createPrefs` throws on the StrongBox key, before returning null
+     * (in-memory fallback).
+     */
+    internal fun <T> resolveWithStrongBoxTeeRetry(
+        buildPrimary: () -> Pair<T, Boolean>,
+        buildTeeFallback: () -> T,
+        createPrefs: (T) -> SharedPreferences,
+        onStrongBoxState: (Boolean) -> Unit
+    ): SharedPreferences? {
+        return try {
+            val (masterKey, strongBoxActive) = buildPrimary()
+            try {
+                createPrefs(masterKey).also { onStrongBoxState(strongBoxActive) }
+            } catch (strongBoxCreateErr: Exception) {
+                if (!strongBoxActive) throw strongBoxCreateErr
+                Log.w(
+                    TAG,
+                    "EncryptedSharedPreferences failed with StrongBox key, retrying with TEE Keystore: ${strongBoxCreateErr.message}"
+                )
+                val teeKey = buildTeeFallback()
+                createPrefs(teeKey).also { onStrongBoxState(false) }
+            }
+        } catch (e: Exception) {
+            onStrongBoxState(false)
+            Log.w(TAG, "Hardware keystore unavailable, using in-memory preferences only (nothing persisted): ${e.message}")
+            null
+        }
+    }
+
     fun getPreferences(context: Context): SharedPreferences {
         prefsInstance?.let { return it }
         return synchronized(this) {
             prefsInstance?.let { return@synchronized it }
             val appContext = context.applicationContext ?: context
-            val encrypted: SharedPreferences? = try {
-                val (masterKey, strongBoxActive) = buildHardwareMasterKey(appContext)
-                try {
-                    createEncryptedPrefs(appContext, masterKey).also {
-                        isStrongBoxBacked = strongBoxActive
-                    }
-                } catch (strongBoxCreateErr: Exception) {
-                    if (!strongBoxActive) throw strongBoxCreateErr
-                    // Retry once with non-StrongBox TEE MasterKey when OEM StrongBox key succeeds
-                    // to build but fails during EncryptedSharedPreferences.create(...).
-                    Log.w(
-                        TAG,
-                        "EncryptedSharedPreferences failed with StrongBox key, retrying with TEE Keystore: ${strongBoxCreateErr.message}"
-                    )
-                    val teeKey = buildTeeMasterKey(appContext)
-                    createEncryptedPrefs(appContext, teeKey).also {
-                        isStrongBoxBacked = false
-                    }
-                }
-            } catch (e: Exception) {
-                isStrongBoxBacked = false
-                Log.w(TAG, "Hardware keystore unavailable, using in-memory preferences only (nothing persisted): ${e.message}")
-                null
-            }
+            val encrypted: SharedPreferences? = resolveWithStrongBoxTeeRetry(
+                buildPrimary = { buildHardwareMasterKey(appContext) },
+                buildTeeFallback = { buildTeeMasterKey(appContext) },
+                createPrefs = { key -> createEncryptedPrefs(appContext, key) },
+                onStrongBoxState = { active -> isStrongBoxBacked = active }
+            )
             if (encrypted != null) {
                 migrateLegacyPreferencesIfNeeded(appContext, encrypted)
                 prefsInstance = encrypted

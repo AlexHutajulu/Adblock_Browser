@@ -47,3 +47,7 @@ jobs:
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Run Android Lint (non-blocking)
+        continue-on-error: true
+        run: ./gradlew lintDebug --stacktrace
